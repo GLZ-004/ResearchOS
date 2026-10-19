@@ -10,7 +10,7 @@ import TaskDialog from '../features/tasks/TaskDialog';
 
 type Editor = { id: string; creating: boolean; title: string; description: string };
 export default function StatusPage({ tasks, onTasksChange, onBusyChange }: { tasks: Task[]; onTasksChange: (tasks: Task[]) => void; onBusyChange?: (busy: boolean) => void }) {
-  const [collapsed,setCollapsed]=useState<string[]>([]);
+  const [collapsed,setCollapsed]=useState<string[]>(()=>taskGroups.filter(group=>!tasks.some(task=>task.status===group.status)).map(group=>group.status));
   const [editor,setEditor]=useState<Editor | null>(null);
   const [deleting,setDeleting]=useState<Task | null>(null);
   const [busy,setBusy]=useState(false);
@@ -48,7 +48,7 @@ export default function StatusPage({ tasks, onTasksChange, onBusyChange }: { tas
     return event.clientY<rect.top+rect.height/2?siblings[index].id:siblings[index+1]?.id || null;
   }
   return <div className="status-page" aria-busy={busy}>
-    <div className="page-heading"><h1>状态</h1><button className="primary" disabled={busy} onClick={create}>+ 新建任务</button></div>
+    <div className="page-heading"><h1>任务</h1><button className="primary" disabled={busy} onClick={create}>+ 新建任务</button></div>
     {error && !editor && !deleting && <p role="alert" className="form-error page-error">{error}</p>}
     {taskGroups.map(group=>{
       const open=!collapsed.includes(group.status);

@@ -32,7 +32,7 @@ function contrast(a,b) {
     const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/src/services/database.ts*',route=>route.fulfill({contentType:'application/javascript',body:`export async function loadSnapshot(){return ${JSON.stringify(fixture)}}; export async function mutateSnapshot(){throw new Error('测试保存失败')}; export async function deleteImpact(){return {samples:0,stages:0,stage_parameters:0}}`}));
     await page.route('**/src/services/tasks.ts*',route=>route.fulfill({contentType:'application/javascript',body:'export async function taskAction(){throw new Error("测试保存失败：请稍后重试。")}'}));
-    await page.goto('http://127.0.0.1:1420');await page.getByRole('button',{name:'待办 1',exact:true}).waitFor();
+    await page.goto(process.env.UI_BASE_URL || 'http://127.0.0.1:1420');await page.getByRole('button',{name:'待办 1',exact:true}).waitFor();
     for(const width of [1440,1120,800,640,560]) {
       await page.setViewportSize({width,height:width>=1120?760:600});
       assert.deepEqual(await page.getByRole('region').evaluateAll(rows=>rows.map(r=>r.getAttribute('aria-label'))),['待办','正在进行','已完成']);
@@ -74,13 +74,31 @@ function contrast(a,b) {
       assert.equal(await page.locator('.samples-page').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),2);
       await page.screenshot({path:`${outputDir}/samples-${width}.png`});
     }
+    await page.setViewportSize({width:1120,height:760});
+    const separator=page.getByRole('separator',{name:'调整侧栏宽度'});
+    const grip=await separator.boundingBox();
+    await page.mouse.move(grip.x+grip.width/2,grip.y+100);
+    await page.mouse.down();await page.mouse.move(grip.x+200,grip.y+100);await page.mouse.up();
+    assert.equal(await separator.getAttribute('aria-valuenow'),'360');
+    await separator.focus();await page.keyboard.press('Home');
+    assert.equal(await separator.getAttribute('aria-valuenow'),'200');
+    await separator.dblclick();
+    assert.equal(await separator.getAttribute('aria-valuenow'),'248');
+    await page.getByText(stageTitle,{exact:true}).click();
+    await page.locator('.stage-preview').waitFor({state:'visible'});
+    await page.getByText(stageTitle,{exact:true}).click();
+    await page.locator('.stage-preview').waitFor({state:'detached'});
+    await page.screenshot({path:`${outputDir}/samples-refined-1120.png`});
     await page.emulateMedia({reducedMotion:'reduce'});
     assert.equal(await page.locator('.sample-button').first().evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
     fixture={tasks:[],projects:[],samples:[],stages:[],stage_parameters:[]};
     await page.setViewportSize({width:1120,height:760});
     await page.reload();
     await page.getByRole('button',{name:'待办 0',exact:true}).waitFor();
-    assert.equal(await page.getByText('暂无任务',{exact:true}).count(),3);
+    assert.equal(await page.getByText('暂无任务',{exact:true}).count(),0);
+    assert.equal(await page.getByRole('button',{name:'正在进行 0',exact:true}).getAttribute('aria-expanded'),'false');
+    await page.getByRole('button',{name:'正在进行 0',exact:true}).click();
+    await page.getByText('暂无任务',{exact:true}).waitFor();
     await page.screenshot({path:`${outputDir}/status-empty-1120.png`});
     await page.getByRole('button',{name:'样品',exact:true}).click();
     await page.getByText('请选择一个样品',{exact:true}).waitFor();
@@ -97,7 +115,25 @@ function contrast(a,b) {
     assert.ok(bounds && bounds.y>=0 && bounds.y+bounds.height<=600);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.screenshot({path:`${outputDir}/status-dense-menu-640.png`});
+    // Sparse working state matching the user's screenshots, still using fixture data only.
+    fixture={...snapshot,tasks:[{...snapshot.tasks[0],title:'SPS制备 Cr–0、0.25',description:''},{...snapshot.tasks[1],title:'调研 MoNiB 在有机燃料部件的应用前景',description:'',status:'todo',sort_order:1}]};
+    await page.setViewportSize({width:1120,height:760});await page.reload();
+    await page.getByRole('button',{name:'待办 2',exact:true}).waitFor();
+    assert.equal(await page.getByText('暂无任务',{exact:true}).count(),0);
+    assert.equal(await page.getByRole('button',{name:'正在进行 0',exact:true}).getAttribute('aria-expanded'),'false');
+    const taskButtonColor=await page.getByRole('button',{name:'+ 新建任务',exact:true}).evaluate(el=>getComputedStyle(el).backgroundColor);
+    const taskButtonHeight=await page.getByRole('button',{name:'+ 新建任务',exact:true}).evaluate(el=>el.getBoundingClientRect().height);
+    assert.equal(await page.locator('.app-header').evaluate(el=>el.getBoundingClientRect().height),48);
+    for(const row of await page.locator('.task-row').all()) assert.equal(await row.evaluate(el=>el.getBoundingClientRect().height),44);
+    await page.mouse.move(1100,720);await page.screenshot({path:`${outputDir}/tasks-refined-1120.png`});
+    await page.getByRole('button',{name:'样品',exact:true}).click();
+    await page.getByRole('button',{name:snapshot.projects[0].name,exact:true}).click();
+    await page.getByRole('button',{name:sampleName,exact:true}).click();
+    const addStage=page.getByRole('button',{name:'+ 添加阶段',exact:true});
+    assert.equal(await addStage.evaluate(el=>getComputedStyle(el).backgroundColor),taskButtonColor);
+    assert.equal(await addStage.evaluate(el=>el.getBoundingClientRect().height),taskButtonHeight);
+    await page.screenshot({path:`${outputDir}/samples-collapsed-1120.png`});
     assert.deepEqual(errors,[]);
-    console.log(`PASS: five desktop widths (560–1440); task/sample long text; two-column samples; one create entry; ordered groups; keyboard menu; error draft retention; reduced motion; empty pages; 30-task scrolling and bottom menu; text/button contrast >=4.5:1 (notes ${contrast(colors.note,'rgb(255,255,255)').toFixed(2)}).`);
+    console.log(`PASS: five desktop widths (560–1440); task/sample long text; two-column samples; unified creation buttons; compact empty groups; 48px toolbar; 44px task rows; one create entry; ordered groups; keyboard menu; error draft retention; reduced motion; empty pages; 30-task scrolling and bottom menu; text/button contrast >=4.5:1 (notes ${contrast(colors.note,'rgb(255,255,255)').toFixed(2)}).`);
   } finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

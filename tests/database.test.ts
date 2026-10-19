@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const bridge = vi.hoisted(() => ({ load: vi.fn(), invoke: vi.fn(), isTauri: vi.fn() }));
-vi.mock('@tauri-apps/plugin-sql', () => ({ default: { load: bridge.load } }));
+const bridge = vi.hoisted(() => ({ invoke: vi.fn(), isTauri: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: bridge.invoke, isTauri: bridge.isTauri }));
 
 describe('数据库服务初始化', () => {
@@ -10,21 +9,21 @@ describe('数据库服务初始化', () => {
     bridge.isTauri.mockReturnValue(false);
     const db = await import('../src/services/database');
     await expect(db.loadSnapshot()).rejects.toThrow('浏览器预览无法访问本地数据库');
-    expect(bridge.load).not.toHaveBeenCalled();
+    expect(bridge.invoke).not.toHaveBeenCalled();
   });
   it('并发请求只打开一次数据库', async () => {
-    bridge.load.mockResolvedValue({});
     const db = await import('../src/services/database');
     await Promise.all([db.loadSnapshot(), db.loadSnapshot()]);
-    expect(bridge.load).toHaveBeenCalledTimes(1);
-    expect(bridge.load).toHaveBeenCalledWith('sqlite:researchos.db');
+    expect(bridge.invoke.mock.calls.filter(([command])=>command==='db_initialize')).toHaveLength(1);
+    expect(bridge.invoke.mock.calls.filter(([command])=>command==='db_snapshot')).toHaveLength(2);
+    expect(bridge.invoke.mock.calls[0]).toEqual(['db_initialize']);
   });
   it('初始化失败后允许重新加载，不报告保存成功', async () => {
-    bridge.load.mockRejectedValueOnce('migration failed').mockResolvedValue({});
+    bridge.invoke.mockRejectedValueOnce('migration failed');
     const db = await import('../src/services/database');
     await expect(db.loadSnapshot()).rejects.toBe('migration failed');
-    expect(bridge.invoke).not.toHaveBeenCalled();
+    expect(bridge.invoke).toHaveBeenCalledTimes(1);
     await db.loadSnapshot();
-    expect(bridge.load).toHaveBeenCalledTimes(2);
+    expect(bridge.invoke.mock.calls.filter(([command])=>command==='db_initialize')).toHaveLength(2);
   });
 });

@@ -18,14 +18,15 @@ export default function App() {
     });
     return () => { active = false; };
   }, [attempt]);
+  const localStatus=error?'本地记录不可用':!data?'正在读取本地记录…':taskBusy?'正在处理…':'本地记录已载入';
   return <div className="app">
     <header className="app-header">
       <span className="brand">ResearchOS</span>
       <nav className="app-nav" aria-label="主导航">
-        <button disabled={taskBusy} aria-current={page === 'status' ? 'page' : undefined} onClick={() => setPage('status')}>状态</button>
+        <button disabled={taskBusy} aria-current={page === 'status' ? 'page' : undefined} onClick={() => setPage('status')}>任务</button>
         <button disabled={taskBusy} aria-current={page === 'samples' ? 'page' : undefined} onClick={() => setPage('samples')}>样品</button>
       </nav>
-      <span className="app-context">本地记录</span>
+      <span className="app-context" aria-live="polite" aria-label={localStatus} title={localStatus} data-state={error?'error':!data||taskBusy?'busy':'ready'}>{error?'记录异常':!data?'读取中':taskBusy?'处理中':'本地'}</span>
     </header>
     <main>{error ? <div className="database-message" role="alert"><h1>无法打开本地记录</h1><p>{error}</p><button onClick={() => setAttempt(value => value + 1)}>重试</button></div>
       : !data ? <div className="database-message" role="status">正在打开本地数据库…</div>

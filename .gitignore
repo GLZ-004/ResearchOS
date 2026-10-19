@@ -3,10 +3,12 @@ dist/
 src-tauri/target/
 *.local
 src-tauri/gen/
+/release/
 artifacts/
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
 *.sqlite
 *.sqlite3
 .env

@@ -1,6 +1,6 @@
 [package]
 name = "researchos"
-version = "1.0.0"
+version = "1.2.0"
 description = "Personal local research workspace"
 edition = "2021"
 rust-version = "1.90"

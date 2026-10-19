@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { copyStageChanges, stageChanges, reorderChanges } from '../src/services/samples';
+import { copyStageChanges, stageChanges, reorderChanges, moveStageChanges } from '../src/services/samples';
 import type { Stage, StageParameter } from '../src/types';
 
 const stage: Stage = { id:'st', sample_id:'s', title:'SPS', stage_date:null, description:'', sort_order:7, created_at:'', updated_at:'' };
@@ -45,5 +45,33 @@ describe('样品事务构造', () => {
     expect(changes.map(c=>c.record.sort_order)).toEqual([0,1]);
     expect(changes[0].record).toMatchObject({sample_id:'s',stage_date:'2020-01-01'});
     expect(reorderChanges([stage,second],'st',-1)).toEqual([]);
+  });
+});
+
+describe('阶段拖动排序',()=>{
+  const a={...stage,id:'a',sort_order:4,description:'保留多行\n记录'};
+  const b={...stage,id:'b',sort_order:4,stage_date:'2020-01-01'};
+  const c={...stage,id:'c',sort_order:20};
+  it('可跨多个阶段向上或向下移动，按ID处理同名阶段且不修改输入',()=>{
+    const foreign={...stage,id:'foreign',sample_id:'other'};
+    const rows=[c,foreign,b,a];const original=structuredClone(rows);
+    const up=moveStageChanges(rows,'c','a');
+    expect(up.map(change=>change.id)).toEqual(['c','a','b']);
+    expect(up.map(change=>change.record.sort_order)).toEqual([0,1,2]);
+    expect(up[1].record.description).toBe(a.description);
+    expect(up[2].record.stage_date).toBe(b.stage_date);
+    expect(up.every(change=>change.record.sample_id==='s')).toBe(true);
+    expect(moveStageChanges(rows,'a',null).map(change=>change.id)).toEqual(['b','c','a']);
+    expect(rows).toEqual(original);
+  });
+  it('原位投放、无效ID或跨样品投放不生成写操作',()=>{
+    const rows=[a,b,c,{...stage,id:'foreign',sample_id:'other'}];
+    expect(moveStageChanges(rows,'a','a')).toEqual([]);
+    expect(moveStageChanges(rows,'a','b')).toEqual([]);
+    expect(moveStageChanges(rows,'c',null)).toEqual([]);
+    expect(moveStageChanges(rows,'missing','a')).toEqual([]);
+    expect(moveStageChanges(rows,'a','missing')).toEqual([]);
+    expect(moveStageChanges(rows,'a','foreign')).toEqual([]);
+    expect(moveStageChanges([a],'a',null)).toEqual([]);
   });
 });

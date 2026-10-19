@@ -1,27 +1,25 @@
 mod database;
 mod export;
+mod storage;
 mod tasks;
 
 use database::{DeleteImpact, Entity, Mutation, Snapshot};
 use sqlx::SqlitePool;
-use tauri_plugin_sql::{DbInstances, DbPool};
+use storage::{PortableStorage, StoragePaths};
+use tauri::Manager;
 
-async fn pool(instances: &DbInstances) -> Result<SqlitePool, String> {
-    let instances = instances.0.read().await;
-    let pool = match instances.get(database::DATABASE_URL) {
-        Some(DbPool::Sqlite(pool)) => pool.clone(),
-        _ => return Err("数据库尚未打开，请重试".into()),
-    };
-    // 官方插件 load 在迁移失败后会消费迁移定义；每次使用前再次校验迁移，
-    // 确保重试不会绕过失败的版本或校验和错误。
-    database::ensure_migrated(&pool)
-        .await
-        .map_err(|e| format!("数据库迁移失败：{e}"))?;
-    Ok(pool)
+async fn pool(storage: &PortableStorage) -> Result<SqlitePool, String> {
+    storage.pool().await
 }
 
 #[tauri::command]
-async fn db_snapshot(instances: tauri::State<'_, DbInstances>) -> Result<Snapshot, String> {
+async fn db_initialize(storage: tauri::State<'_, PortableStorage>) -> Result<String, String> {
+    storage.pool().await?;
+    Ok(storage.path()?.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn db_snapshot(instances: tauri::State<'_, PortableStorage>) -> Result<Snapshot, String> {
     database::snapshot(&pool(&instances).await?)
         .await
         .map_err(|e| format!("读取数据库失败：{e}"))
@@ -29,7 +27,7 @@ async fn db_snapshot(instances: tauri::State<'_, DbInstances>) -> Result<Snapsho
 
 #[tauri::command]
 async fn db_mutate(
-    instances: tauri::State<'_, DbInstances>,
+    instances: tauri::State<'_, PortableStorage>,
     changes: Vec<Mutation>,
 ) -> Result<Vec<String>, String> {
     database::mutate(&pool(&instances).await?, changes)
@@ -39,7 +37,7 @@ async fn db_mutate(
 
 #[tauri::command]
 async fn db_mutate_snapshot(
-    instances: tauri::State<'_, DbInstances>,
+    instances: tauri::State<'_, PortableStorage>,
     changes: Vec<Mutation>,
 ) -> Result<Snapshot, String> {
     database::mutate_snapshot(&pool(&instances).await?, changes)
@@ -49,7 +47,7 @@ async fn db_mutate_snapshot(
 
 #[tauri::command]
 async fn db_delete_impact(
-    instances: tauri::State<'_, DbInstances>,
+    instances: tauri::State<'_, PortableStorage>,
     entity: Entity,
     id: String,
 ) -> Result<DeleteImpact, String> {
@@ -60,7 +58,7 @@ async fn db_delete_impact(
 
 #[tauri::command]
 async fn task_action(
-    instances: tauri::State<'_, DbInstances>,
+    instances: tauri::State<'_, PortableStorage>,
     operation: tasks::TaskOperation,
 ) -> Result<Vec<database::Task>, String> {
     tasks::apply(&pool(&instances).await?, operation)
@@ -71,12 +69,22 @@ async fn task_action(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(
-            tauri_plugin_sql::Builder::default()
-                .add_migrations(database::DATABASE_URL, database::migrations())
-                .build(),
-        )
+        .setup(|app| {
+            let paths = (|| {
+                let exe = std::env::current_exe().map_err(|e| format!("无法定位 EXE：{e}"))?;
+                let database = storage::database_path(&exe, &app.config().identifier)?;
+                let legacy = app
+                    .path()
+                    .app_config_dir()
+                    .map_err(|e| e.to_string())?
+                    .join("researchos.db");
+                Ok(StoragePaths { database, legacy })
+            })();
+            app.manage(PortableStorage::new(paths));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            db_initialize,
             db_snapshot,
             db_mutate,
             db_mutate_snapshot,

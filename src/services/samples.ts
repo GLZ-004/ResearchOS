@@ -42,3 +42,14 @@ export function reorderChanges(stages: Stage[], id: string, direction: number): 
   [ordered[index],ordered[next]]=[ordered[next],ordered[index]];
   return ordered.map((stage,index)=>({operation:'update',id:stage.id,record:{...stageRecord(stage),sort_order:index}}));
 }
+
+export function moveStageChanges(stages: Stage[], id: string, beforeId: string | null): Update[] {
+  const source=stages.find(stage=>stage.id===id);
+  if(!source || beforeId===id) return [];
+  const siblings=stages.filter(stage=>stage.sample_id===source.sample_id).sort((a,b)=>a.sort_order-b.sort_order || a.id.localeCompare(b.id));
+  if(beforeId!==null && !siblings.some(stage=>stage.id===beforeId)) return [];
+  const next=siblings.filter(stage=>stage.id!==id);
+  next.splice(beforeId===null?next.length:next.findIndex(stage=>stage.id===beforeId),0,source);
+  if(next.every((stage,index)=>stage.id===siblings[index].id)) return [];
+  return next.map((stage,index)=>({operation:'update',id:stage.id,record:{...stageRecord(stage),sort_order:index}}));
+}

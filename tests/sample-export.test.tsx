@@ -64,7 +64,7 @@ it('全选后按原顺序导出；原生保存取消和写入失败均保留选�
   mocks.invoke.mockImplementationOnce(()=>new Promise<string>(r=>{resolve=r;}));
   await user.click(within(dialog).getByRole('button',{name:'选择位置并导出'}));
   expect(within(dialog).getByRole('button',{name:'导出中…'})).toBeDisabled();
-  expect(screen.getByRole('button',{name:'状态'})).toBeDisabled();
+  expect(screen.getByRole('button',{name:'任务'})).toBeDisabled();
   within(dialog).getAllByRole('checkbox').forEach(box=>expect(box).toBeDisabled());
   resolve('D:\\export.txt');
   await waitFor(()=>expect(screen.queryByRole('dialog')).not.toBeInTheDocument());

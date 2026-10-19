@@ -14,7 +14,9 @@ describe('阶段 2 数据库界面', () => {
     expect(await screen.findByRole('button', { name: '正在进行 0' })).toBeInTheDocument();
     expect(within(screen.getByRole('navigation')).getAllByRole('button')).toHaveLength(2);
     expect(screen.queryByText(/演示数据/)).not.toBeInTheDocument();
-    expect(screen.getAllByText('暂无任务')).toHaveLength(3);
+    expect(screen.queryByText('暂无任务')).not.toBeInTheDocument();
+    expect(within(screen.getByRole('navigation')).getByRole('button',{name:'任务'})).toHaveAttribute('aria-current','page');
+    expect(screen.getByText('本地')).toHaveAttribute('title','本地记录已载入');
     expect(screen.getByRole('button', { name: /新建任务/ })).toBeEnabled();
     expect(screen.queryByRole('button', { name: /添加任务/ })).not.toBeInTheDocument();
     expect(screen.getAllByRole('region').map(region => region.getAttribute('aria-label'))).toEqual(['待办', '正在进行', '已完成']);

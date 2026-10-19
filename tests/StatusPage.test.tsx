@@ -14,6 +14,19 @@ function Harness({ initial = [] }: { initial?: Task[] }) {
 }
 describe('阶段 3 任务管理', () => {
   beforeEach(() => { vi.resetAllMocks(); });
+  it('空分组默认收起，键盘可展开空提示；已有任务分组保持展开', async () => {
+    const user=userEvent.setup();render(<Harness initial={[task]} />);
+    expect(screen.getByRole('button',{name:'待办 1'})).toHaveAttribute('aria-expanded','true');
+    const doing=screen.getByRole('button',{name:'正在进行 0'});
+    expect(doing).toHaveAttribute('aria-expanded','false');
+    expect(screen.getByRole('button',{name:'已完成 0'})).toHaveAttribute('aria-expanded','false');
+    expect(screen.queryByText('暂无任务')).not.toBeInTheDocument();
+    doing.focus();await user.keyboard('{Enter}');
+    expect(within(screen.getByRole('region',{name:'正在进行'})).getByText('暂无任务')).toBeVisible();
+    await user.keyboard('{Enter}');
+    expect(screen.queryByText('暂无任务')).not.toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'初始任务'})).toBeVisible();
+  });
   it('创建默认待办，trim 名称且阻止空名称，提交后才关闭编辑器', async () => {
     const user=userEvent.setup();taskAction.mockResolvedValue([{...task,title:'新任务'}]);
     render(<Harness />);await user.click(screen.getByRole('button',{name:'+ 新建任务'}));

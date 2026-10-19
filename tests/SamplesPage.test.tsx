@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
@@ -17,11 +17,83 @@ async function select(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button',{name:'材料'}));
   await user.click(screen.getByRole('button',{name:'Cr-025'}));
 }
+// jsdom has no native DragEvent; supply pointer coordinates explicitly for insertion tests.
+function dragAt(type:'dragover'|'drop',target:HTMLElement,dataTransfer:object,clientY:number) {
+  const event=new Event(type,{bubbles:true,cancelable:true});
+  Object.defineProperties(event,{clientY:{value:clientY},dataTransfer:{value:dataTransfer}});
+  fireEvent(target,event);
+}
 describe('样品写操作',()=>{
   beforeEach(()=>{
     vi.resetAllMocks(); db.loadSnapshot.mockResolvedValue(structuredClone(base));
     db.mutateSnapshot.mockResolvedValue(structuredClone(base));
     db.deleteImpact.mockResolvedValue({samples:1,stages:2,stage_parameters:3});
+  });
+  it('拖动同名阶段跨行上移，保存期间不提前改序且禁用重复提交，成功后保留展开内容并可重新读取顺序',async()=>{
+    const stages=['a','b','c'].map((id,index)=>({id,sample_id:'s',title:'SPS',stage_date:null,description:`记录 ${id}`,sort_order:index,created_at:'',updated_at:''}));
+    const initial={...base,stages};db.loadSnapshot.mockResolvedValue(initial);
+    let resolve!:(data:Snapshot)=>void;db.mutateSnapshot.mockImplementationOnce(()=>new Promise<Snapshot>(r=>{resolve=r;}));
+    const user=await open();await select(user);
+    const card=(id:string)=>document.querySelector<HTMLElement>(`[data-stage-id="${id}"]`)!;
+    const ids=()=>Array.from(document.querySelectorAll('[data-stage-id]')).map(row=>row.getAttribute('data-stage-id'));
+    await user.click(within(card('c')).getByText('SPS'));
+    const transfer={setData:vi.fn(),effectAllowed:'',dropEffect:''};
+    fireEvent.dragStart(screen.getByRole('button',{name:'拖动阶段：SPS（3）'}),{dataTransfer:transfer});
+    dragAt('dragover',card('a'),transfer,-10);
+    expect(card('a')).toHaveClass('stage-drop-before');
+    dragAt('drop',card('a'),transfer,-10);
+    expect(db.mutateSnapshot).toHaveBeenCalledTimes(1);
+    const changes=db.mutateSnapshot.mock.calls[0][0];
+    expect(changes.map((change:{id:string})=>change.id)).toEqual(['c','a','b']);
+    expect(changes.every((change:{record:{entity:string}})=>change.record.entity==='stage')).toBe(true);
+    expect(ids()).toEqual(['a','b','c']);
+    expect(screen.getByRole('button',{name:'任务'})).toBeDisabled();
+    expect(screen.getByRole('button',{name:'拖动阶段：SPS（3）'})).toBeDisabled();
+    dragAt('drop',card('a'),transfer,-10);
+    expect(db.mutateSnapshot).toHaveBeenCalledTimes(1);
+    const saved={...initial,stages:stages.map(stage=>({...stage,sort_order:stage.id==='c'?0:stage.sort_order+1}))};
+    resolve(saved);
+    await waitFor(()=>expect(ids()).toEqual(['c','a','b']));
+    expect(card('c').querySelector('details')).toHaveAttribute('open');
+    expect(within(card('c')).getByText('记录 c')).toBeVisible();
+    await user.click(screen.getByRole('button',{name:'样品操作：Cr-025'}));
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button',{name:'任务'}));
+    await user.click(screen.getByRole('button',{name:'样品'}));await select(user);
+    expect(ids()).toEqual(['c','a','b']);
+  });
+  it('拖动下移失败保持原顺序，取消拖动和外部投放不写入，可重新拖动重试',async()=>{
+    const stages=['a','b','c'].map((id,index)=>({id,sample_id:'s',title:`阶段 ${id}`,stage_date:null,description:'',sort_order:index,created_at:'',updated_at:''}));
+    db.loadSnapshot.mockResolvedValue({...base,stages});db.mutateSnapshot.mockRejectedValueOnce(new Error('排序保存失败'));
+    const user=await open();await select(user);
+    const card=(id:string)=>document.querySelector<HTMLElement>(`[data-stage-id="${id}"]`)!;
+    const transfer={setData:vi.fn(),effectAllowed:'',dropEffect:''};
+    const handle=screen.getByRole('button',{name:'拖动阶段：阶段 a（1）'});
+    dragAt('drop',card('c'),transfer,100);
+    fireEvent.dragStart(handle,{dataTransfer:transfer});fireEvent.dragEnd(handle);
+    dragAt('drop',card('c'),transfer,100);
+    expect(db.mutateSnapshot).not.toHaveBeenCalled();
+    fireEvent.dragStart(handle,{dataTransfer:transfer});dragAt('drop',card('c'),transfer,100);
+    expect(await screen.findByRole('alert')).toHaveTextContent('排序保存失败');
+    expect(Array.from(document.querySelectorAll('[data-stage-id]')).map(row=>row.getAttribute('data-stage-id'))).toEqual(['a','b','c']);
+    expect(document.querySelector('.stage-drop-before,.stage-drop-after')).toBeNull();
+    const saved={...base,stages:[{...stages[1],sort_order:0},{...stages[2],sort_order:1},{...stages[0],sort_order:2}]};db.mutateSnapshot.mockResolvedValue(saved);
+    fireEvent.dragStart(handle,{dataTransfer:transfer});
+    expect(screen.getByRole('alert')).toHaveTextContent('排序保存失败');
+    dragAt('drop',card('c'),transfer,100);
+    await screen.findByRole('button',{name:'拖动阶段：阶段 a（3）'});
+    expect(db.mutateSnapshot.mock.calls[1][0]).toEqual(db.mutateSnapshot.mock.calls[0][0]);
+  });
+  it('收起阶段展示自由记录摘要，展开后显示原文与全部自定义参数',async()=>{
+    db.loadSnapshot.mockResolvedValue({...base,stages:[{id:'st',sample_id:'s',title:'球磨',stage_date:null,description:'正转15min，反转15min\n按实际情况调整',sort_order:0,created_at:'',updated_at:''}],stage_parameters:[{id:'pa',stage_id:'st',name:'任意条件',value:'未测 / 自由填写',unit:'',sort_order:0}]});
+    const user=await open();await select(user);
+    expect(screen.getByRole('heading',{name:'实验阶段 · 1'})).toBeInTheDocument();
+    const preview=screen.getByText('正转15min，反转15min · 按实际情况调整');
+    expect(preview).toBeVisible();
+    await user.click(screen.getByText('球磨'));
+    expect(preview).not.toBeVisible();
+    expect(screen.getByText('未测 / 自由填写')).toBeVisible();
+    expect(db.mutateSnapshot).not.toHaveBeenCalled();
   });
   it('复制阶段可选择其他项目样品，取消不写入，失败保留目标并复用副本ID，成功打开目标副本',async()=>{
     const source={id:'st',sample_id:'s',title:'SPS',stage_date:'2024-02-29',description:'保持原记录',sort_order:0,created_at:'',updated_at:''};
@@ -59,7 +131,7 @@ describe('样品写操作',()=>{
     expect(db.mutateSnapshot.mock.calls[1][0]).toEqual(changes);
     expect(screen.getByRole('button',{name:'复制中…'})).toBeDisabled();
     expect(screen.getByRole('combobox',{name:'目标样品'})).toBeDisabled();
-    expect(screen.getByRole('button',{name:'状态'})).toBeDisabled();
+    expect(screen.getByRole('button',{name:'任务'})).toBeDisabled();
     resolve({...initial,stages:[source,{...source,...changes[0].record,id:changes[0].id}],stage_parameters:[parameter,secondParameter,...changes.slice(1).map((change:{id:string;record:typeof parameter})=>({...change.record,id:change.id}))]});
     expect(await screen.findByRole('heading',{name:'另一样品'})).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -130,7 +202,7 @@ describe('样品写操作',()=>{
     db.mutateSnapshot.mockImplementation(()=>new Promise<Snapshot>(r=>{resolve=r;}));
     await user.click(screen.getByRole('button',{name:'创建项目'}));
     expect(screen.getByRole('button',{name:'保存中…'})).toBeDisabled();
-    expect(screen.getByRole('button',{name:'状态'})).toBeDisabled();
+    expect(screen.getByRole('button',{name:'任务'})).toBeDisabled();
     resolve(base);
     await screen.findByRole('button',{name:'+ 新建项目'});
   });

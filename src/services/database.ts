@@ -1,12 +1,11 @@
-import Database from '@tauri-apps/plugin-sql';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { Mutation, Snapshot, WriteRecord, Entity } from '../types';
 
-let opening: Promise<Database> | undefined;
+let opening: Promise<string> | undefined;
 async function openDatabase() {
   if (!isTauri()) throw new Error('请使用 npm run tauri dev 启动桌面应用；浏览器预览无法访问本地数据库。');
   // StrictMode 和并发读取共享初始化；失败清除 Promise，允许重试。
-  opening ??= Database.load('sqlite:researchos.db').catch(error => { opening = undefined; throw error; });
+  opening ??= invoke<string>('db_initialize').catch(error => { opening = undefined; throw error; });
   return opening;
 }
 

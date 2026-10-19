@@ -1,0 +1,6 @@
+{
+  "identifier": "com.researchos.portable-verification",
+  "app": {
+    "windows": [{ "label": "main", "title": "ResearchOS 同目录验证", "width": 1120, "height": 760, "minWidth": 640, "minHeight": 480, "dragDropEnabled": false }]
+  }
+}

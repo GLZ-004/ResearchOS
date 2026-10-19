@@ -1,8 +1,10 @@
 import { useRef, useState } from 'react';
+import type { DragEvent } from 'react';
 import { Chevron } from '../components/Icons';
+import ResizableSidebar from '../components/ResizableSidebar';
 import type { Mutation, Snapshot, Stage } from '../types';
 import { deleteImpact, mutateSnapshot } from '../services/database';
-import { copyStageChanges, reorderChanges, stageChanges } from '../services/samples';
+import { copyStageChanges, moveStageChanges, reorderChanges, stageChanges } from '../services/samples';
 import type { StageCopyDraft } from '../services/samples';
 import StageCopyDialog from '../features/samples/StageCopyDialog';
 import SampleExportDialog from '../features/samples/SampleExportDialog';
@@ -33,6 +35,9 @@ export default function SamplesPage({data,onDataChange,onBusyChange}: {
   const [error,setError]=useState<string|null>(null);
   const [busy,setBusy]=useState(false);
   const saving=useRef(false);
+  const draggingStage=useRef<string|null>(null);
+  const [draggedStageId,setDraggedStageId]=useState<string|null>(null);
+  const [stageDropTarget,setStageDropTarget]=useState<{beforeId:string|null}|null>(null);
   const selected=data.samples.find(sample=>sample.id===selectedId);
   const stages=ordered(data.stages.filter(stage=>stage.sample_id===selectedId));
   function lock(value:boolean) {saving.current=value;setBusy(value);onBusyChange?.(value);}
@@ -62,6 +67,32 @@ export default function SamplesPage({data,onDataChange,onBusyChange}: {
     } catch(reason) {setError(reason instanceof Error?reason.message:String(reason));}
     finally {lock(false);}
   }
+  function endStageDrag() {draggingStage.current=null;setDraggedStageId(null);setStageDropTarget(null);}
+  function stageInsertion(event:DragEvent<HTMLElement>,index:number) {
+    const rect=event.currentTarget.getBoundingClientRect();
+    return event.clientY<rect.top+rect.height/2?stages[index].id:stages[index+1]?.id || null;
+  }
+  function listInsertion(event:DragEvent<HTMLOListElement>) {
+    const cards=Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[data-stage-id]'));
+    return cards.find(card=>{const rect=card.getBoundingClientRect();return event.clientY<rect.top+rect.height/2;})?.dataset.stageId || null;
+  }
+  function overStage(event:DragEvent,beforeId:string|null) {
+    if(saving.current || !draggingStage.current || !stages.some(stage=>stage.id===draggingStage.current)) return;
+    event.preventDefault();event.stopPropagation();event.dataTransfer.dropEffect='move';
+    setStageDropTarget(moveStageChanges(stages,draggingStage.current,beforeId).length?{beforeId}:null);
+  }
+  function dropStage(event:DragEvent,beforeId:string|null) {
+    if(saving.current || !draggingStage.current) return;
+    event.preventDefault();event.stopPropagation();
+    const changes=moveStageChanges(stages,draggingStage.current,beforeId);
+    endStageDrag();void perform(changes);
+  }
+  function scrollStageDrag(event:DragEvent<HTMLElement>) {
+    if(saving.current || !draggingStage.current) return;
+    const panel=event.currentTarget,rect=panel.getBoundingClientRect();
+    if(event.clientY<rect.top+48) panel.scrollTop-=16;
+    else if(event.clientY>rect.bottom-48) panel.scrollTop+=16;
+  }
   async function askDelete(target:Omit<DeleteTarget,'impact'>) {
     if(saving.current) return;
     setDeleting({...target,impact:null});setError(null);lock(true);
@@ -78,7 +109,7 @@ export default function SamplesPage({data,onDataChange,onBusyChange}: {
   }
   const noun=deleting?.entity==='project'?'项目':deleting?.entity==='sample'?'样品':'阶段';
   return <div className="samples-page" aria-busy={busy}>
-    <aside className="sample-sidebar" aria-label="项目与样品">
+    <ResizableSidebar>
       <h1 className="sidebar-heading">项目 / 样品</h1>
       {data.projects.length===0 && <p className="muted sidebar-empty">暂无项目</p>}
       {data.projects.map(project=>{
@@ -86,7 +117,7 @@ export default function SamplesPage({data,onDataChange,onBusyChange}: {
         const samples=data.samples.filter(sample=>sample.project_id===project.id);
         return <div className="project" key={project.id}>
           <div className="tree-row">
-            <button className="project-toggle" disabled={busy} aria-expanded={open} aria-controls={`project-${project.id}`} onClick={()=>setExpanded(old=>open?old.filter(id=>id!==project.id):[...old,project.id])}><Chevron open={open}/><span>{project.name}</span></button>
+            <button className="project-toggle" disabled={busy} aria-expanded={open} aria-controls={`project-${project.id}`} onClick={()=>setExpanded(old=>open?old.filter(id=>id!==project.id):[...old,project.id])}><Chevron open={open}/><span title={project.name}>{project.name}</span></button>
             <TaskMenu label={`项目操作：${project.name}`} disabled={busy} className="tree-menu" items={[
               {label:'新建样品',action:()=>newSample(project.id)},
               {label:'重命名项目',action:()=>editRecord({kind:'project',id:project.id,creating:false,name:project.name,composition:''})},
@@ -96,7 +127,7 @@ export default function SamplesPage({data,onDataChange,onBusyChange}: {
           {open && <ul id={`project-${project.id}`} className="sample-list">
             {!samples.length && <li className="sidebar-empty muted">暂无样品</li>}
             {samples.map(sample=><li className="tree-row" key={sample.id}>
-              <button className="sample-button" disabled={busy} aria-current={selectedId===sample.id?'true':undefined} onClick={()=>{setSelectedId(sample.id);setError(null);setExportNotice(null);}}>{sample.name}</button>
+              <button className="sample-button" disabled={busy} aria-current={selectedId===sample.id?'true':undefined} onClick={()=>{endStageDrag();setSelectedId(sample.id);setError(null);setExportNotice(null);}}>{sample.name}</button>
               <TaskMenu label={`样品操作：${sample.name}`} disabled={busy} className="tree-menu" items={[
                 {label:'编辑样品',action:()=>editRecord({kind:'sample',id:sample.id,creating:false,name:sample.name,composition:sample.composition,projectId:project.id})},
                 {label:'删除样品',danger:true,action:()=>void askDelete({entity:'sample',id:sample.id,name:sample.name})},
@@ -107,15 +138,23 @@ export default function SamplesPage({data,onDataChange,onBusyChange}: {
         </div>;
       })}
       <button className="text-button new-project" disabled={busy} onClick={()=>editRecord({kind:'project',id:crypto.randomUUID(),creating:true,name:'',composition:''})}>+ 新建项目</button>
-    </aside>
-    <section className="sample-detail" aria-label="样品详情">
+    </ResizableSidebar>
+    <section className="sample-detail" aria-label="样品详情" onDragOverCapture={scrollStageDrag}>
       {error && !editor && !stageEditor && !copying && !deleting && !exporting && <p role="alert" className="form-error page-error">{error}</p>}
       {exportNotice && <p role="status" className="export-notice">{exportNotice}</p>}
-      {!selected?<div className="empty-state"><p>请选择一个样品</p><span>从左侧项目中选择，查看成分与经历阶段。</span></div>:<div className="detail-content">
-        <div className="page-heading"><h1>{selected.name}</h1><div className="sample-heading-actions"><button disabled={busy} onClick={()=>{setError(null);setExportNotice(null);setExporting(true);}}>导出 TXT</button><button disabled={busy} onClick={()=>editRecord({kind:'sample',id:selected.id,creating:false,name:selected.name,composition:selected.composition,projectId:selected.project_id})}>编辑样品</button></div></div>
+      {!selected?<div className="empty-state"><p>请选择一个样品</p><span>从左侧项目中选择，查看成分与实验阶段。</span></div>:<div className="detail-content">
+        <div className="page-heading"><h1>{selected.name}</h1><div className="sample-heading-actions"><button className="export-action" disabled={busy} onClick={()=>{setError(null);setExportNotice(null);setExporting(true);}}>导出 TXT</button><button disabled={busy} onClick={()=>editRecord({kind:'sample',id:selected.id,creating:false,name:selected.name,composition:selected.composition,projectId:selected.project_id})}>编辑样品</button></div></div>
         <dl className="composition"><dt>成分</dt><dd>{selected.composition || '未填写'}</dd></dl>
-        <h2 className="stages-title">经历阶段 <span className="count">{stages.length}</span></h2>
-        {!stages.length?<p className="muted">暂无经历阶段</p>:<ol className="stages">{stages.map((stage,index)=><li className="stage-record" key={stage.id}>
+        <h2 className="stages-title">实验阶段 <span className="count">· {stages.length}</span></h2>
+        {!stages.length?<p className="muted">暂无实验阶段</p>:<ol className="stages" onDragOver={event=>overStage(event,listInsertion(event))} onDrop={event=>dropStage(event,listInsertion(event))}>{stages.map((stage,index)=><li data-stage-id={stage.id} className={`stage-record${draggedStageId===stage.id?' stage-dragging':''}${stageDropTarget?.beforeId===stage.id?' stage-drop-before':''}${stageDropTarget && stageDropTarget.beforeId===null && index===stages.length-1?' stage-drop-after':''}`} key={stage.id} onDragOver={event=>overStage(event,stageInsertion(event,index))} onDrop={event=>dropStage(event,stageInsertion(event,index))}>
+          <button type="button" className="stage-drag-handle icon-button" draggable={!busy && stages.length>1} disabled={busy || stages.length<2} aria-label={`拖动阶段：${stage.title}（${index+1}）`} title="拖动排序，或通过更多菜单上移 / 下移"
+            onDragStart={event=>{
+              if(saving.current || stages.length<2) {event.preventDefault();return;}
+              draggingStage.current=stage.id;setDraggedStageId(stage.id);
+              event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('application/x-researchos-stage',stage.id);
+            }} onDragEnd={endStageDrag}>
+            <svg width="14" height="18" viewBox="0 0 14 18" aria-hidden="true" fill="currentColor"><circle cx="4" cy="5" r="1"/><circle cx="10" cy="5" r="1"/><circle cx="4" cy="9" r="1"/><circle cx="10" cy="9" r="1"/><circle cx="4" cy="13" r="1"/><circle cx="10" cy="13" r="1"/></svg>
+          </button>
           <details open={openStages.includes(stage.id)} onToggle={event=>{
             const open=event.currentTarget.open;
             setOpenStages(old=>old.includes(stage.id)===open?old:open?[...old,stage.id]:old.filter(id=>id!==stage.id));
@@ -123,6 +162,7 @@ export default function SamplesPage({data,onDataChange,onBusyChange}: {
             <summary><span className="stage-number">{index+1}</span><span className="stage-title">{stage.title}</span><span className="stage-date">{stage.stage_date || '未填写日期'}</span><span className="stage-chevron"><Chevron open={false}/></span></summary>
             <div className="stage-body">{stage.description && <p>{stage.description}</p>}<dl className="parameters">{ordered(data.stage_parameters.filter(parameter=>parameter.stage_id===stage.id)).map(parameter=><div key={parameter.id}><dt>{parameter.name}</dt><dd>{parameter.value}{parameter.unit?` ${parameter.unit}`:''}</dd></div>)}</dl></div>
           </details>
+          {!openStages.includes(stage.id) && (stage.description.trim() || data.stage_parameters.some(parameter=>parameter.stage_id===stage.id)) && <p className="stage-preview">{(stage.description.trim() || ordered(data.stage_parameters.filter(parameter=>parameter.stage_id===stage.id)).map(parameter=>`${parameter.name} ${parameter.value}${parameter.unit?` ${parameter.unit}`:''}`).join(' · ')).replace(/\s*\n\s*/g,' · ')}</p>}
           <TaskMenu label={`阶段操作：${stage.title}（${index+1}）`} disabled={busy} className="stage-menu" items={[
             {label:'编辑阶段',action:()=>editStage(stage)},
             {label:'复制阶段',action:()=>copyStage(stage)},
@@ -131,7 +171,7 @@ export default function SamplesPage({data,onDataChange,onBusyChange}: {
             {label:'删除阶段',danger:true,action:()=>void askDelete({entity:'stage',id:stage.id,name:stage.title})},
           ]}><More/></TaskMenu>
         </li>)}</ol>}
-        <button className="text-button" disabled={busy} onClick={()=>editStage({id:crypto.randomUUID(),sample_id:selected.id,title:'',stage_date:null,description:'',sort_order:Math.max(-1,...stages.map(stage=>stage.sort_order))+1,created_at:'',updated_at:''},true)}>+ 添加阶段</button>
+        <button className="primary add-stage" disabled={busy} onClick={()=>editStage({id:crypto.randomUUID(),sample_id:selected.id,title:'',stage_date:null,description:'',sort_order:Math.max(-1,...stages.map(stage=>stage.sort_order))+1,created_at:'',updated_at:''},true)}>+ 添加阶段</button>
       </div>}
     </section>
     {exporting && selected && <SampleExportDialog key={selected.id} sample={selected} stages={stages} busy={busy} error={error} onClose={close} onExport={exportText}/>}
