@@ -15,3 +15,9 @@ artifacts/
 *.log
 .DS_Store
 Thumbs.db
+
+# Local planning, design discussions and historical verification notes
+/docs/
+/ResearchOS_REQUIREMENTS.md
+/ResearchOS_STATUS_DESIGN_ADDENDUM.md
+/ResearchOS_UI_DESIGN_PRINCIPLES.md
