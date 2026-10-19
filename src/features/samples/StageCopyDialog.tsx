@@ -1,0 +1,36 @@
+import { useState } from 'react';
+import type { Snapshot } from '../../types';
+import type { StageCopyDraft } from '../../services/samples';
+import TaskDialog from '../tasks/TaskDialog';
+
+export default function StageCopyDialog({draft,data,busy,error,onClose,onCopy}: {
+  draft:StageCopyDraft; data:Snapshot; busy:boolean; error:string|null;
+  onClose:()=>void; onCopy:(targetId:string)=>Promise<void>;
+}) {
+  const [targetId,setTargetId]=useState(draft.source.sample_id);
+  const target=data.samples.find(sample=>sample.id===targetId);
+  const sourceSample=data.samples.find(sample=>sample.id===draft.source.sample_id);
+  const sourceProject=data.projects.find(project=>project.id===sourceSample?.project_id);
+  return <TaskDialog title="复制阶段" busy={busy} onClose={onClose}>
+    <form onSubmit={event=>{event.preventDefault();if(!busy && target) void onCopy(target.id);}}>
+      <p className="copy-source">将「{draft.source.title}」完整复制为独立的新阶段。</p>
+      <p className="draft-hint">来源：{sourceProject?.name} / {sourceSample?.name}，含 {draft.parameters.length} 个参数。保留阶段名称、日期、描述及参数内容和顺序。</p>
+      <label>目标样品<select autoFocus value={targetId} disabled={busy} onChange={event=>setTargetId(event.target.value)}>
+        {data.projects.map(project=>{
+          const sameProjects=data.projects.filter(other=>other.name===project.name);
+          const projectLabel=project.name+(sameProjects.length>1?`（同名第 ${sameProjects.findIndex(other=>other.id===project.id)+1} 个）`:'');
+          return <optgroup key={project.id} label={projectLabel}>
+          {data.samples.filter(sample=>sample.project_id===project.id).map((sample,_,siblings)=>{
+            const sameNames=siblings.filter(sibling=>sibling.name===sample.name);
+            const suffix=sameNames.length>1?`（同名第 ${sameNames.findIndex(sibling=>sibling.id===sample.id)+1} 个）`:'';
+            return <option key={sample.id} value={sample.id}>{sample.name}{suffix}{sample.id===draft.source.sample_id?'（当前样品）':''}</option>;
+          })}
+        </optgroup>;})}
+      </select></label>
+      {target?.composition && <p className="copy-composition">目标成分：{target.composition}</p>}
+      <p className="draft-hint">{targetId===draft.source.sample_id?'副本放在原阶段下方。':'副本追加到目标样品的阶段末尾。'}复制成功后打开副本。</p>
+      {error && <p role="alert" className="form-error">{error}</p>}
+      <div className="dialog-actions"><button type="button" disabled={busy} onClick={onClose}>取消</button><button className="primary" type="submit" disabled={busy || !target}>{busy?'复制中…':'确认复制'}</button></div>
+    </form>
+  </TaskDialog>;
+}

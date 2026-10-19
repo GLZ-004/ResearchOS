@@ -1,0 +1,19 @@
+export type TaskStatus = 'todo' | 'doing' | 'done';
+interface TimedRecord { id: string; created_at: string; updated_at: string }
+export interface Task extends TimedRecord { title: string; description: string; status: TaskStatus; sort_order: number }
+export interface Project extends TimedRecord { name: string }
+export interface Sample extends TimedRecord { project_id: string; name: string; composition: string }
+export interface Stage extends TimedRecord { sample_id: string; title: string; stage_date: string | null; description: string; sort_order: number }
+export interface StageParameter { id: string; stage_id: string; name: string; value: string; unit: string; sort_order: number }
+export interface Snapshot { tasks: Task[]; projects: Project[]; samples: Sample[]; stages: Stage[]; stage_parameters: StageParameter[] }
+export type Entity = 'task' | 'project' | 'sample' | 'stage' | 'stage_parameter';
+export type WriteRecord =
+  | ({ entity: 'task' } & Pick<Task, 'title' | 'description' | 'status' | 'sort_order'>)
+  | ({ entity: 'project' } & Pick<Project, 'name'>)
+  | ({ entity: 'sample' } & Pick<Sample, 'project_id' | 'name' | 'composition'>)
+  | ({ entity: 'stage' } & Pick<Stage, 'sample_id' | 'title' | 'stage_date' | 'description' | 'sort_order'>)
+  | ({ entity: 'stage_parameter' } & Omit<StageParameter, 'id'>);
+export type Mutation =
+  | { operation: 'create'; id?: string; record: WriteRecord }
+  | { operation: 'update'; id: string; record: WriteRecord }
+  | { operation: 'delete'; entity: Entity; id: string; confirmed: boolean };
