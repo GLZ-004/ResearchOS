@@ -205,14 +205,53 @@ describe('实验记录页',()=>{
     expect(within(table).getByRole('cell',{name:'1750 ℃'})).toBeInTheDocument();
   });
 
-  it('编辑器可以插入表格骨架',async()=>{
+  it('用网格弹窗填表格，不写管道语法',async()=>{
     const user=await open();
     await user.click(screen.getByRole('button',{name:'+ 新建记录'}));
     const dialog=screen.getByRole('dialog',{name:'新建记录'});
     await user.click(within(dialog).getByRole('button',{name:'插入表格'}));
+    const grid=screen.getByRole('dialog',{name:'插入表格'});
+    expect(within(grid).getByLabelText('表头 1')).toHaveValue('项目');
+    await user.type(within(grid).getByLabelText('第 1 行第 1 列'),'烧结');
+    await user.type(within(grid).getByLabelText('第 1 行第 2 列'),'1750 ℃');
+    await user.click(within(grid).getByRole('button',{name:'+ 行'}));
+    await user.type(within(grid).getByLabelText('第 3 行第 1 列'),'冷却');
+    await user.click(within(grid).getByRole('button',{name:'插入表格'}));
     const body=(within(dialog).getByLabelText('正文') as HTMLTextAreaElement).value;
     expect(body).toContain('| 项目 | 值 | 备注 |');
-    expect(body).toContain('| --- | --- | --- |');
+    expect(body).toContain('| 烧结 | 1750 ℃ |  |');
+    expect(body).toContain('| 冷却 |  |  |');
+    expect(screen.queryByRole('dialog',{name:'插入表格'})).not.toBeInTheDocument();
+  });
+
+  it('光标在表格里时可以打开网格改内容并替换原表格',async()=>{
+    const user=await open([record({id:'r1',title:'烧结记录',description:'| 参数 | 值 |\n| --- | --- |\n| 温度 | 1750 |'})]);
+    await user.click(screen.getByRole('button',{name:'记录操作：烧结记录'}));
+    await user.click(screen.getByRole('menuitem',{name:'编辑'}));
+    const dialog=screen.getByRole('dialog',{name:'编辑记录'});
+    const body=within(dialog).getByLabelText('正文') as HTMLTextAreaElement;
+    body.setSelectionRange(body.value.indexOf('1750'),body.value.indexOf('1750'));
+    fireEvent.select(body);
+    await user.click(within(dialog).getByRole('button',{name:'编辑表格'}));
+    const grid=screen.getByRole('dialog',{name:'编辑表格'});
+    expect(within(grid).getByLabelText('第 1 行第 2 列')).toHaveValue('1750');
+    await user.clear(within(grid).getByLabelText('第 1 行第 2 列'));
+    await user.type(within(grid).getByLabelText('第 1 行第 2 列'),'1800');
+    await user.click(within(grid).getByRole('button',{name:'保存表格'}));
+    expect((within(dialog).getByLabelText('正文') as HTMLTextAreaElement).value).toContain('| 温度 | 1800 |');
+    expect((within(dialog).getByLabelText('正文') as HTMLTextAreaElement).value.match(/\| 参数 \| 值 \|/g)).toHaveLength(1);
+  });
+
+  it('从 Excel 复制的制表符文本粘贴后直接变成表格',async()=>{
+    const user=await open();
+    await user.click(screen.getByRole('button',{name:'+ 新建记录'}));
+    const dialog=screen.getByRole('dialog',{name:'新建记录'});
+    const body=within(dialog).getByLabelText('正文');
+    fireEvent.paste(body,{clipboardData:{getData:()=>'参数\t值\n温度\t1750\n时间\t8 min'}});
+    const text=(body as HTMLTextAreaElement).value;
+    expect(text).toContain('| 参数 | 值 |');
+    expect(text).toContain('| 温度 | 1750 |');
+    expect(text).toContain('| 时间 | 8 min |');
   });
 
   it('保存期间锁定重复提交与页面切换，失败时保留输入',async()=>{

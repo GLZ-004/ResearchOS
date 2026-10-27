@@ -269,6 +269,14 @@ button.record-title-button:hover:not(:disabled),button.record-title-button:disab
 .record-body-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-bottom: 4px; font-weight: 400; }
 .record-body-tools button { padding: 2px 8px; border: 0; background: transparent; color: var(--interaction); font-size: 12px; }
 .record-body-tools span { color: var(--text-muted); font-size: 12px; }
+.table-dialog { width: min(680px,calc(100vw - 40px)); }
+.table-tools { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: 12px; color: var(--text-muted); }
+.table-tools span { margin-right: auto; }
+.table-tools button { padding: 2px 8px; font-size: 12px; }
+.table-grid { display: grid; gap: 4px; margin-bottom: 10px; overflow-x: auto; }
+.task-dialog .table-cell { min-width: 0; padding: 6px 8px; border: 1px solid #c8c8c2; border-radius: 4px; font-size: 13px; }
+.task-dialog .table-head-cell { background: var(--surface-secondary); font-weight: 500; }
+.table-hint { margin-bottom: var(--space-2); color: var(--text-muted); font-size: 12px; }
 .record-menu > button { opacity: 0; }
 .record-row:hover .record-menu > button,.record-row:focus-within .record-menu > button,.record-menu > button[aria-expanded='true'] { opacity: 1; }
 .record-fields { display: grid; grid-template-columns: minmax(0,1.4fr) minmax(0,1fr); gap: var(--space-3); }

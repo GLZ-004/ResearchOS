@@ -1,8 +1,13 @@
 import { useRef, useState } from 'react';
+import type { ClipboardEvent } from 'react';
 import TaskDialog from '../tasks/TaskDialog';
+import TableDialog from './TableDialog';
 import { categories } from '../../services/experiments';
-import { tableSkeleton } from '../../services/recordBody';
+import { emptyTable, findTableAt, formatTable, tableFromPlainText } from '../../services/recordBody';
+import type { TableData } from '../../services/recordBody';
 import type { Experiment } from '../../types';
+
+interface TableDraft { table: TableData; range: { start: number; end: number } }
 
 export default function RecordEditor({ draft, creating, busy, error, onClose, onSave }: {
   draft: Experiment; creating: boolean; busy: boolean; error: string | null;
@@ -14,21 +19,52 @@ export default function RecordEditor({ draft, creating, busy, error, onClose, on
   const [category,setCategory]=useState(draft.category);
   const [description,setDescription]=useState(draft.description);
   const [validation,setValidation]=useState<string | null>(null);
+  const [tableDraft,setTableDraft]=useState<TableDraft | null>(null);
+  const [inTable,setInTable]=useState(false);
   const body=useRef<HTMLTextAreaElement>(null);
-  function insertTable() {
-    const skeleton=`\n${tableSkeleton}\n`;
+
+  function openTable() {
     const area=body.current;
-    if (!area) { setDescription(value => `${value}${skeleton}`); return; }
-    const start=area.selectionStart ?? description.length;
-    const end=area.selectionEnd ?? start;
-    setDescription(`${description.slice(0,start)}${skeleton}${description.slice(end)}`);
+    const offset=area ? area.selectionStart : description.length;
+    const found=findTableAt(description,offset);
+    if (found) setTableDraft({ table: { head: found.head, rows: found.rows }, range: { start: found.start, end: found.end } });
+    else setTableDraft({ table: emptyTable(), range: { start: offset, end: offset } });
+  }
+
+  function applyTable(table: TableData) {
+    if (!tableDraft) return;
+    const { start, end }=tableDraft.range;
+    const text=formatTable(table);
+    setDescription(`${description.slice(0,start)}${text}${description.slice(end)}`);
+    setTableDraft(null);
     requestAnimationFrame(() => {
+      const area=body.current;
+      if (!area) return;
       area.focus();
-      const caret=start+skeleton.length;
+      const caret=start+text.length;
       area.setSelectionRange(caret,caret);
     });
   }
-  return <TaskDialog title={creating ? '新建记录' : '编辑记录'} busy={busy} onClose={onClose}>
+
+  /** 从 Excel / WPS 复制的制表符数据直接变成表格。 */
+  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const table=tableFromPlainText(event.clipboardData.getData('text/plain'));
+    if (!table) return;
+    event.preventDefault();
+    const area=event.currentTarget;
+    const start=area.selectionStart;
+    const end=area.selectionEnd;
+    const text=formatTable(table);
+    setDescription(`${description.slice(0,start)}${text}${description.slice(end)}`);
+    requestAnimationFrame(() => {
+      area.focus();
+      const caret=start+text.length;
+      area.setSelectionRange(caret,caret);
+    });
+  }
+
+  return <>
+    <TaskDialog title={creating ? '新建记录' : '编辑记录'} busy={busy} onClose={onClose}>
     <form onSubmit={event => {
       event.preventDefault(); if (busy) return;
       if (!title.trim()) { setValidation('标题不能为空'); return; }
@@ -50,12 +86,17 @@ export default function RecordEditor({ draft, creating, busy, error, onClose, on
         <input aria-label="类型" placeholder="可留空，或输入自定义类型" value={category} disabled={busy} onChange={event => setCategory(event.target.value)} />
       </div>
       <div className="record-body-tools">
-        <button type="button" className="text-button" disabled={busy} onClick={insertTable}>插入表格</button>
-        <span>用 | 分隔单元格，第二行写 ---，空行结束表格</span>
+        <button type="button" className="text-button" disabled={busy} onClick={openTable}>{inTable ? '编辑表格' : '插入表格'}</button>
+        <span>{inTable ? '光标在表格里，点按钮直接改内容' : '用网格填表格；也可以从 Excel 复制一块区域粘进来'}</span>
       </div>
-      <label>正文<textarea ref={body} rows={9} value={description} placeholder="目的、步骤、现象、结果…" disabled={busy} onChange={event => setDescription(event.target.value)} /></label>
+      <label>正文<textarea ref={body} rows={9} value={description} placeholder="目的、步骤、现象、结果…" disabled={busy}
+        onChange={event => setDescription(event.target.value)}
+        onPaste={handlePaste}
+        onSelect={event => setInTable(Boolean(findTableAt(description,event.currentTarget.selectionStart)))} /></label>
       {(validation || error) && <p role="alert" className="form-error">{validation || error}</p>}
       <div className="dialog-actions"><button type="button" disabled={busy} onClick={onClose}>取消</button><button type="submit" className="primary" disabled={busy}>{busy ? '保存中…' : creating ? '创建记录' : '保存修改'}</button></div>
     </form>
-  </TaskDialog>;
+    </TaskDialog>
+    {tableDraft && <TableDialog initial={tableDraft.table} editing={tableDraft.range.start!==tableDraft.range.end} onClose={() => setTableDraft(null)} onConfirm={applyTable} />}
+  </>;
 }
