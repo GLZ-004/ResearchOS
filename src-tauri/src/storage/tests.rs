@@ -7,6 +7,7 @@ fn paths(root: &Path) -> StoragePaths {
     StoragePaths {
         database: root.join("程序目录/researchos.db"),
         legacy: root.join("旧数据/researchos.db"),
+        config: root.join("配置目录"),
         backups: root.join("备份目录"),
     }
 }
@@ -162,6 +163,7 @@ fn clean_start_is_empty_concurrent_initialization_is_shared_and_move_keeps_data(
         let moved = PortableStorage::new(Ok(StoragePaths {
             database: folder.join("researchos.db"),
             legacy: p.legacy,
+            config: p.config,
             backups: p.backups,
         }));
         let pool = moved.pool().await.unwrap();
@@ -182,6 +184,7 @@ fn invalid_existing_database_and_unwritable_folder_do_not_fall_back_to_old_locat
         let unavailable = PortableStorage::new(Ok(StoragePaths {
             database: root.path().join("missing/researchos.db"),
             legacy: p.legacy,
+            config: p.config,
             backups: p.backups,
         }));
         assert!(unavailable.pool().await.is_err());
@@ -437,6 +440,79 @@ fn restoring_the_safety_copy_brings_the_previous_records_back() {
                 .len(),
             2,
             "从安全副本恢复应拿回两条记录"
+        );
+    });
+}
+
+#[test]
+fn backup_directory_can_be_chosen_and_is_remembered() {
+    tauri::async_runtime::block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        std::fs::create_dir_all(p.database.parent().unwrap()).unwrap();
+        let state = storage(root.path());
+        let pool = state.pool().await.unwrap();
+        database::mutate(&pool, vec![task_record("备份目录测试")])
+            .await
+            .unwrap();
+        pool.close().await;
+        let backup = state.auto_backup().await.unwrap().expect("自动备份");
+        assert!(backup.starts_with(&p.backups));
+
+        let chosen = root.path().join("我的备份/外置硬盘");
+        std::fs::create_dir_all(&chosen).unwrap();
+        assert_eq!(state.set_backup_directory(&chosen).await.unwrap(), chosen);
+        assert!(
+            chosen.join(backup.file_name().unwrap()).exists(),
+            "已有备份应一起移动到新目录"
+        );
+        assert_eq!(auto_files(&p.backups).len(), 0, "旧目录不再保留这些备份");
+        let status = state.list_backups().await.unwrap();
+        assert_eq!(status.directory, chosen.to_string_lossy());
+        assert_eq!(status.backups.len(), 1);
+
+        // 设置写入 settings.json，重新打开应用仍然使用新目录。
+        assert!(p.config.join("settings.json").exists());
+        let reopened = storage(root.path());
+        assert_eq!(reopened.backups().await.unwrap(), chosen);
+    });
+}
+
+#[test]
+fn backup_directory_rejects_missing_folder_and_keeps_existing_choice() {
+    tauri::async_runtime::block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        std::fs::create_dir_all(p.database.parent().unwrap()).unwrap();
+        let state = storage(root.path());
+        let missing = root.path().join("不存在");
+        assert!(state
+            .set_backup_directory(&missing)
+            .await
+            .unwrap_err()
+            .contains("文件夹"));
+        assert_eq!(state.backups().await.unwrap(), p.backups);
+
+        // 目标里已有同名文件时不覆盖，原备份留在原目录。
+        let chosen = root.path().join("已有文件的目录");
+        std::fs::create_dir_all(&chosen).unwrap();
+        std::fs::create_dir_all(&p.backups).unwrap();
+        std::fs::write(chosen.join("researchos-auto-20260101-000000.db"), b"keep").unwrap();
+        std::fs::write(
+            p.backups.join("researchos-auto-20260101-000000.db"),
+            b"mine",
+        )
+        .unwrap();
+        state.set_backup_directory(&chosen).await.unwrap();
+        assert_eq!(
+            std::fs::read(chosen.join("researchos-auto-20260101-000000.db")).unwrap(),
+            b"keep",
+            "同名文件不能被覆盖"
+        );
+        assert_eq!(
+            std::fs::read(p.backups.join("researchos-auto-20260101-000000.db")).unwrap(),
+            b"mine",
+            "未移动成功的备份仍留在原目录"
         );
     });
 }

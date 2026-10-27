@@ -86,8 +86,36 @@ async fn backup_auto(
 }
 
 #[tauri::command]
-fn backup_list(instances: tauri::State<'_, PortableStorage>) -> Result<BackupStatus, String> {
-    instances.list_backups()
+async fn backup_list(instances: tauri::State<'_, PortableStorage>) -> Result<BackupStatus, String> {
+    instances.list_backups().await
+}
+
+/// 让用户挑一个文件夹作为自动备份、恢复副本和手动备份的默认位置。
+#[tauri::command]
+async fn backup_choose_directory(
+    window: tauri::WebviewWindow,
+    instances: tauri::State<'_, PortableStorage>,
+) -> Result<Option<String>, String> {
+    let current = instances.backups().await?;
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("选择备份文件夹")
+            .set_directory(current)
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|error| format!("选择备份目录失败：{error}"))?;
+    let Some(folder) = picked else {
+        return Ok(None);
+    };
+    let path = folder
+        .into_path()
+        .map_err(|error| format!("无法读取所选文件夹：{error}"))?;
+    let directory = instances.set_backup_directory(&path).await?;
+    Ok(Some(directory.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
@@ -96,6 +124,7 @@ async fn backup_manual(
     instances: tauri::State<'_, PortableStorage>,
 ) -> Result<Option<String>, String> {
     let default_name = format!("researchos-backup-{}.db", instances.timestamp().await?);
+    let start = instances.backups().await?;
     let chosen = tauri::async_runtime::spawn_blocking(move || {
         window
             .dialog()
@@ -103,6 +132,7 @@ async fn backup_manual(
             .set_parent(&window)
             .set_title("备份数据库")
             .add_filter("SQLite 数据库", &["db"])
+            .set_directory(start)
             .set_file_name(default_name)
             .blocking_save_file()
     })
@@ -142,7 +172,7 @@ async fn backup_restore(
     if name.contains(['/', '\\']) || name.contains("..") || name.trim().is_empty() {
         return Err("备份文件名无效。".into());
     }
-    let source = instances.backups()?.join(name);
+    let source = instances.backups().await?.join(name);
     finish_restore(&instances, source).await
 }
 
@@ -151,12 +181,14 @@ async fn backup_restore_file(
     window: tauri::WebviewWindow,
     instances: tauri::State<'_, PortableStorage>,
 ) -> Result<Option<RestoreResult>, String> {
+    let start = instances.backups().await?;
     let chosen = tauri::async_runtime::spawn_blocking(move || {
         window
             .dialog()
             .file()
             .set_parent(&window)
             .set_title("选择备份文件")
+            .set_directory(start)
             .add_filter("SQLite 数据库", &["db"])
             .blocking_pick_file()
     })
@@ -176,19 +208,13 @@ pub fn run() {
             let paths = (|| {
                 let exe = std::env::current_exe().map_err(|e| format!("无法定位 EXE：{e}"))?;
                 let database = storage::database_path(&exe, &app.config().identifier)?;
-                let legacy = app
-                    .path()
-                    .app_config_dir()
-                    .map_err(|e| e.to_string())?
-                    .join("researchos.db");
-                let backups = app
-                    .path()
-                    .app_config_dir()
-                    .map_err(|e| e.to_string())?
-                    .join("backups");
+                let config = app.path().app_config_dir().map_err(|e| e.to_string())?;
+                let legacy = config.join("researchos.db");
+                let backups = config.join("backups");
                 Ok(StoragePaths {
                     database,
                     legacy,
+                    config,
                     backups,
                 })
             })();
@@ -204,6 +230,7 @@ pub fn run() {
             task_action,
             backup_auto,
             backup_list,
+            backup_choose_directory,
             backup_manual,
             backup_restore,
             backup_restore_file,

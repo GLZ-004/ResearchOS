@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
@@ -6,7 +6,7 @@ import type { Snapshot } from '../src/types';
 
 const db=vi.hoisted(()=>({loadSnapshot:vi.fn(),databasePath:vi.fn(),mutateSnapshot:vi.fn(),deleteImpact:vi.fn()}));
 vi.mock('../src/services/database',()=>db);
-const backup=vi.hoisted(()=>({autoBackup:vi.fn(),backupStatus:vi.fn(),manualBackup:vi.fn(),restoreBackup:vi.fn(),restoreFromFile:vi.fn()}));
+const backup=vi.hoisted(()=>({autoBackup:vi.fn(),backupStatus:vi.fn(),manualBackup:vi.fn(),restoreBackup:vi.fn(),restoreFromFile:vi.fn(),chooseBackupDirectory:vi.fn()}));
 vi.mock('../src/services/backup',async importOriginal=>({
   ...(await importOriginal<typeof import('../src/services/backup')>()),
   ...backup,
@@ -43,6 +43,44 @@ describe('数据备份与恢复',()=>{
     expect(within(dialog).getByText('512 B')).toBeInTheDocument();
   });
 
+  it('可以更改备份目录，并把已有备份一起移动过去',async()=>{
+    backup.backupStatus
+      .mockResolvedValueOnce({directory:'C:\\数据\\backups',backups:structuredClone(files)})
+      .mockResolvedValue({directory:'D:\\备份盘\\ResearchOS',backups:structuredClone(files)});
+    backup.chooseBackupDirectory.mockResolvedValue('D:\\备份盘\\ResearchOS');
+    const {user,dialog}=await open();
+    expect(within(dialog).getByText('C:\\数据\\backups')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button',{name:'更改…'}));
+    await waitFor(()=>expect(backup.chooseBackupDirectory).toHaveBeenCalledTimes(1));
+    expect(await within(dialog).findByRole('status')).toHaveTextContent('备份目录已改为 D:\\备份盘\\ResearchOS');
+    expect(within(dialog).getByText('D:\\备份盘\\ResearchOS')).toBeInTheDocument();
+    expect(within(dialog).queryByText(/同一块硬盘/)).not.toBeInTheDocument();
+  });
+
+  it('取消选择备份目录时不改动当前目录',async()=>{
+    backup.chooseBackupDirectory.mockResolvedValue(null);
+    const {user,dialog}=await open();
+    await user.click(within(dialog).getByRole('button',{name:'更改…'}));
+    await waitFor(()=>expect(backup.chooseBackupDirectory).toHaveBeenCalledTimes(1));
+    expect(within(dialog).queryByRole('status')).not.toBeInTheDocument();
+    expect(within(dialog).getByText('C:\\数据\\backups')).toBeInTheDocument();
+  });
+
+  it('备份目录与数据库同盘时给出提示',async()=>{
+    db.databasePath.mockResolvedValue('C:\\程序\\researchos.db');
+    backup.backupStatus.mockResolvedValue({directory:'C:\\数据\\backups',backups:[]});
+    const {dialog}=await open();
+    expect(within(dialog).getByText(/同一块硬盘/)).toBeInTheDocument();
+  });
+
+  it('底部「关闭」按钮可以直接退出对话框',async()=>{
+    const {user,dialog}=await open();
+    expect(within(dialog).getByRole('button',{name:'关闭'})).toBeEnabled();
+    await user.click(within(dialog).getByRole('button',{name:'关闭'}));
+    expect(screen.queryByRole('dialog',{name:'数据备份与恢复'})).not.toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'待办 0'})).toBeInTheDocument();
+  });
+
   it('备份到文件成功后显示保存路径并刷新列表',async()=>{
     backup.manualBackup.mockResolvedValue('D:\\外部备份\\researchos-backup-20261027-170000.db');
     const {user,dialog}=await open();
@@ -64,7 +102,7 @@ describe('数据备份与恢复',()=>{
     await user.click(within(dialog).getByRole('button',{name:'确认恢复'}));
     await waitFor(()=>expect(backup.restoreBackup).toHaveBeenCalledWith('researchos-auto-20261027-163000.db'));
     expect(await within(dialog).findByRole('status')).toHaveTextContent('恢复前的数据库保存在 C:\\数据\\backups\\researchos-before-restore-20261027-170100.db');
-    fireEvent.keyDown(dialog,{key:'Escape'});
+    await user.click(within(dialog).getByRole('button',{name:'关闭'}));
     expect(screen.queryByRole('dialog',{name:'数据备份与恢复'})).not.toBeInTheDocument();
     await user.click(screen.getByRole('button',{name:'记录'}));
     expect(screen.getByRole('button',{name:'恢复出来的记录'})).toBeInTheDocument();

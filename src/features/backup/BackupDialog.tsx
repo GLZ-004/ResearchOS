@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import TaskDialog from '../tasks/TaskDialog';
-import { backupLabel, backupStatus, manualBackup, restoreBackup, restoreFromFile, sizeLabel } from '../../services/backup';
+import { backupLabel, backupStatus, chooseBackupDirectory, manualBackup, restoreBackup, restoreFromFile, sizeLabel } from '../../services/backup';
 import type { BackupFile, RestoreResult } from '../../services/backup';
 import { databasePath } from '../../services/database';
 import type { Snapshot } from '../../types';
@@ -40,6 +40,13 @@ export default function BackupDialog({ snapshot, onRestored, onClose }: {
     });
   }
 
+  function changeDirectory() {
+    void run(async () => {
+      const chosen=await chooseBackupDirectory();
+      if (chosen) { setNotice(`备份目录已改为 ${chosen}`); await refresh(); }
+    });
+  }
+
   function applyRestore(result: RestoreResult) {
     onRestored(result.snapshot);
     setPending(null);
@@ -60,11 +67,20 @@ export default function BackupDialog({ snapshot, onRestored, onClose }: {
   }
 
   const counts=`任务 ${snapshot.tasks.length} · 项目 ${snapshot.projects.length} · 样品 ${snapshot.samples.length} · 阶段 ${snapshot.stages.length} · 参数 ${snapshot.stage_parameters.length} · 实验记录 ${snapshot.experiments.length}`;
+  const sameDrive=Boolean(database && directory && database.slice(0,2).toLowerCase()===directory.slice(0,2).toLowerCase());
   return <TaskDialog title="数据备份与恢复" busy={busy} onClose={onClose}>
     <dl className="backup-summary">
       <div><dt>当前数据库</dt><dd>{database || '读取中…'}</dd></div>
       <div><dt>当前内容</dt><dd>{counts}</dd></div>
-      <div><dt>自动备份</dt><dd><span className="backup-path">{directory || '读取中…'}</span><br />启动时检查，每 24 小时最多一次，保留最新 3 份。</dd></div>
+      <div>
+        <dt>备份目录</dt>
+        <dd>
+          <span className="backup-path">{directory || '读取中…'}</span>
+          <button type="button" className="backup-change" disabled={busy} onClick={changeDirectory}>更改…</button>
+          <span className="backup-note">启动时检查，每 24 小时最多一次，保留最新 3 份；手动备份也默认打开这个目录。</span>
+          {sameDrive && <span className="backup-hint">注意：备份与数据库在同一块硬盘，建议选到其他硬盘或云盘目录。</span>}
+        </dd>
+      </div>
     </dl>
     {error && <p role="alert" className="form-error">{error}</p>}
     {notice && <p role="status" className="backup-notice">{notice}</p>}
@@ -82,7 +98,7 @@ export default function BackupDialog({ snapshot, onRestored, onClose }: {
           <button className="primary" disabled={busy} onClick={backupNow}>备份到文件…</button>
           <button disabled={busy} onClick={() => { setNotice(null); setPending({ kind: 'file' }); }}>从文件恢复…</button>
         </div>
-        <h3 className="backup-section">备份目录</h3>
+        <h3 className="backup-section">已有备份</h3>
         {backups.length===0
           ? <p className="backup-empty">还没有备份。启动应用或点「备份到文件…」即可生成。</p>
           : <ol className="backup-list">
@@ -92,6 +108,9 @@ export default function BackupDialog({ snapshot, onRestored, onClose }: {
               <button disabled={busy} aria-label={`恢复${backupLabel(file.name)}`} onClick={() => { setNotice(null); setPending({ kind: 'backup', file }); }}>恢复</button>
             </li>)}
           </ol>}
+        <div className="dialog-actions">
+          <button disabled={busy} onClick={onClose}>关闭</button>
+        </div>
       </>}
   </TaskDialog>;
 }

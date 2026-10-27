@@ -25,6 +25,12 @@ export async function manualBackup(): Promise<string | null> {
   return invoke<string | null>('backup_manual');
 }
 
+/** 选择备份目录；取消时返回 null，现有备份会一起移动过去。 */
+export async function chooseBackupDirectory(): Promise<string | null> {
+  ensure();
+  return invoke<string | null>('backup_choose_directory');
+}
+
 export async function restoreBackup(name: string): Promise<RestoreResult> {
   ensure();
   return invoke<RestoreResult>('backup_restore', { name });

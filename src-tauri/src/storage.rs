@@ -1,5 +1,5 @@
 use crate::database;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
     Connection, SqliteConnection, SqlitePool,
@@ -15,11 +15,21 @@ pub const AUTO_BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 pub const AUTO_BACKUP_KEEP: usize = 3;
 const AUTO_PREFIX: &str = "researchos-auto-";
 const SAFETY_PREFIX: &str = "researchos-before-restore-";
+const SETTINGS_FILE: &str = "settings.json";
 
 pub struct StoragePaths {
     pub database: PathBuf,
     pub legacy: PathBuf,
+    /// 存放 settings.json 的配置目录。
+    pub config: PathBuf,
+    /// 用户未指定备份目录时的默认位置。
     pub backups: PathBuf,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    backup_directory: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -65,6 +75,7 @@ pub fn database_path(executable: &Path, identifier: &str) -> Result<PathBuf, Str
 pub struct PortableStorage {
     paths: Result<StoragePaths, String>,
     pool: Mutex<Option<SqlitePool>>,
+    backup_dir: Mutex<Option<PathBuf>>,
 }
 
 impl PortableStorage {
@@ -72,6 +83,7 @@ impl PortableStorage {
         Self {
             paths,
             pool: Mutex::new(None),
+            backup_dir: Mutex::new(None),
         }
     }
     pub fn path(&self) -> Result<&Path, String> {
@@ -96,8 +108,58 @@ impl PortableStorage {
         Ok(pool)
     }
 
-    pub fn backups(&self) -> Result<&Path, String> {
-        Ok(&self.paths.as_ref().map_err(Clone::clone)?.backups)
+    /// 当前备份目录：用户在设置里选过的优先，否则用默认位置。
+    pub async fn backups(&self) -> Result<PathBuf, String> {
+        let paths = self.paths.as_ref().map_err(Clone::clone)?;
+        let mut slot = self.backup_dir.lock().await;
+        if let Some(directory) = slot.as_ref() {
+            return Ok(directory.clone());
+        }
+        let directory = read_settings(&paths)
+            .backup_directory
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .unwrap_or(paths.backups.clone());
+        *slot = Some(directory.clone());
+        Ok(directory)
+    }
+
+    /// 切换备份目录：先确认可写，再迁移已有的自动备份与恢复副本（不覆盖同名文件）。
+    pub async fn set_backup_directory(&self, target: &Path) -> Result<PathBuf, String> {
+        let paths = self.paths.as_ref().map_err(Clone::clone)?;
+        if !target.is_dir() {
+            return Err("请选择一个文件夹作为备份目录。".into());
+        }
+        let probe = target.join(format!(".researchos-probe-{}.tmp", uuid::Uuid::new_v4()));
+        std::fs::write(&probe, b"ok").map_err(|e| format!("该文件夹不可写：{e}"))?;
+        let _ = std::fs::remove_file(&probe);
+        let current = self.backups().await?;
+        if same_path(&current, target) {
+            return Ok(current);
+        }
+        if current.is_dir() {
+            let entries =
+                std::fs::read_dir(&current).map_err(|e| format!("无法读取现有备份目录：{e}"))?;
+            for entry in entries {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !is_backup_name(&name) {
+                    continue;
+                }
+                let destination = target.join(&name);
+                if destination.try_exists().unwrap_or(false) {
+                    continue;
+                }
+                move_file(&entry.path(), &destination)?;
+            }
+        }
+        write_settings(
+            &paths,
+            &Settings {
+                backup_directory: Some(target.to_path_buf()),
+            },
+        )?;
+        *self.backup_dir.lock().await = Some(target.to_path_buf());
+        Ok(target.to_path_buf())
     }
 
     /// 备份文件名用的本地时间戳，格式 `YYYYMMDD-HHMMSS`。
@@ -107,7 +169,7 @@ impl PortableStorage {
 
     /// 启动时调用：距上次自动备份超过 24 小时才生成，失败由调用方提示。
     pub async fn auto_backup(&self) -> Result<Option<PathBuf>, String> {
-        let folder = self.backups()?.to_path_buf();
+        let folder = self.backups().await?;
         std::fs::create_dir_all(&folder).map_err(|e| format!("无法创建备份目录：{e}"))?;
         if let Some(newest) = newest_auto(&folder)? {
             if let Ok(modified) = newest.metadata().and_then(|meta| meta.modified()) {
@@ -131,8 +193,8 @@ impl PortableStorage {
         snapshot_to(&self.pool().await?, target).await
     }
 
-    pub fn list_backups(&self) -> Result<BackupStatus, String> {
-        let folder = self.backups()?;
+    pub async fn list_backups(&self) -> Result<BackupStatus, String> {
+        let folder = self.backups().await?;
         let directory = folder.to_string_lossy().into_owned();
         if !folder.try_exists().map_err(|e| e.to_string())? {
             return Ok(BackupStatus {
@@ -141,13 +203,11 @@ impl PortableStorage {
             });
         }
         let mut found: Vec<(SystemTime, BackupFile)> = Vec::new();
-        for entry in std::fs::read_dir(folder).map_err(|e| format!("无法读取备份目录：{e}"))?
+        for entry in std::fs::read_dir(&folder).map_err(|e| format!("无法读取备份目录：{e}"))?
         {
             let entry = entry.map_err(|e| e.to_string())?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            let is_backup = (name.starts_with(AUTO_PREFIX) || name.starts_with(SAFETY_PREFIX))
-                && name.ends_with(".db");
-            if !is_backup {
+            if !is_backup_name(&name) {
                 continue;
             }
             let metadata = entry.metadata().map_err(|e| e.to_string())?;
@@ -191,11 +251,10 @@ impl PortableStorage {
         }
 
         let pool = self.pool().await?;
-        std::fs::create_dir_all(&paths.backups).map_err(|e| format!("无法创建备份目录：{e}"))?;
+        let backup_folder = self.backups().await?;
+        std::fs::create_dir_all(&backup_folder).map_err(|e| format!("无法创建备份目录：{e}"))?;
         // 校验通过后才保存当前数据库；这一步失败就不允许覆盖。
-        let safety = paths
-            .backups
-            .join(format!("{SAFETY_PREFIX}{}.db", timestamp(&pool).await?));
+        let safety = backup_folder.join(format!("{SAFETY_PREFIX}{}.db", timestamp(&pool).await?));
         if let Err(error) = snapshot_to(&pool, &safety).await {
             let _ = std::fs::remove_file(&staged);
             return Err(format!("恢复前保存当前数据库失败：{error}"));
@@ -383,6 +442,46 @@ fn prune_auto(folder: &Path, keep: usize) {
         .skip(keep)
     {
         let _ = std::fs::remove_file(entry.path());
+    }
+}
+
+fn is_backup_name(name: &str) -> bool {
+    (name.starts_with(AUTO_PREFIX) || name.starts_with(SAFETY_PREFIX)) && name.ends_with(".db")
+}
+
+fn settings_path(paths: &StoragePaths) -> PathBuf {
+    paths.config.join(SETTINGS_FILE)
+}
+
+fn read_settings(paths: &StoragePaths) -> Settings {
+    std::fs::read(settings_path(paths))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn write_settings(paths: &StoragePaths, settings: &Settings) -> Result<(), String> {
+    std::fs::create_dir_all(&paths.config).map_err(|e| format!("无法创建设置目录：{e}"))?;
+    let file = settings_path(paths);
+    let temporary = file.with_file_name(format!(".{SETTINGS_FILE}.{}", uuid::Uuid::new_v4()));
+    let bytes = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+    std::fs::write(&temporary, bytes).map_err(|e| format!("保存备份目录设置失败：{e}"))?;
+    rename_retry(&temporary, &file).map_err(|error| {
+        let _ = std::fs::remove_file(&temporary);
+        format!("保存备份目录设置失败：{error}")
+    })
+}
+
+/// 跨盘移动无法直接改名，退回「复制后删除」。
+fn move_file(from: &Path, to: &Path) -> Result<(), String> {
+    match std::fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+            std::fs::copy(from, to).map_err(|e| format!("无法把备份移到新目录：{e}"))?;
+            let _ = std::fs::remove_file(from);
+            Ok(())
+        }
+        Err(_) => rename_retry(from, to).map_err(|e| format!("无法把备份移到新目录：{e}")),
     }
 }
 
