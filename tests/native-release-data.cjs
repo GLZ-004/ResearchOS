@@ -9,7 +9,7 @@ const identifier='com.researchos.backup-verification';
 const artifactDir=path.resolve('artifacts/release-1.4.0');
 fs.mkdirSync(artifactDir,{recursive:true});
 const work=fs.mkdtempSync(path.join(artifactDir,'demo-db-'));
-const source=path.resolve('release/ResearchOS-1.2.0/researchos.db');
+const source=path.resolve('artifacts/fixtures/researchos-1.2.0.db');
 const database=path.join(work,`researchos.${identifier}.db`);
 fs.copyFileSync(source,database);
 // 用测试标识的同版本构建生成演示库，避免把自动备份写进用户的真实备份目录。
