@@ -3,6 +3,7 @@ import StatusPage from './pages/StatusPage';
 import SamplesPage from './pages/SamplesPage';
 import ExperimentsPage from './pages/ExperimentsPage';
 import BackupDialog from './features/backup/BackupDialog';
+import TaskDialog from './features/tasks/TaskDialog';
 import { loadSnapshot } from './services/database';
 import { autoBackup } from './services/backup';
 import type { Snapshot } from './types';
@@ -14,6 +15,7 @@ export default function App() {
   const [attempt, setAttempt] = useState(0);
   const [taskBusy, setTaskBusy] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
+  const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
   const autoTried = useRef(false);
   useEffect(() => {
@@ -46,6 +48,11 @@ export default function App() {
     <main>{error ? <div className="database-message" role="alert"><h1>无法打开本地记录</h1><p>{error}</p><button onClick={() => setAttempt(value => value + 1)}>重试</button></div>
       : !data ? <div className="database-message" role="status">正在打开本地数据库…</div>
       : page === 'status' ? <StatusPage tasks={data.tasks} onTasksChange={tasks=>setData(current=>current?{...current,tasks}:current)} onBusyChange={setTaskBusy} /> : page === 'samples' ? <SamplesPage data={data} onDataChange={setData} onBusyChange={setTaskBusy} /> : <ExperimentsPage data={data} onDataChange={setData} onBusyChange={setTaskBusy} />}</main>
-    {backupOpen && data && <BackupDialog snapshot={data} onRestored={next=>setData(next)} onClose={() => setBackupOpen(false)} />}
+    {backupOpen && data && <BackupDialog snapshot={data} onRestored={next=>setData(next)} onDone={message=>{setBackupOpen(false);setRestoreNotice(message);}} onClose={() => setBackupOpen(false)} />}
+    {restoreNotice && <TaskDialog title="恢复完成" busy={false} onClose={() => setRestoreNotice(null)}>
+      <p>{restoreNotice}</p>
+      <p className="muted">界面已切换为恢复出来的数据。</p>
+      <div className="dialog-actions"><button className="primary" onClick={() => setRestoreNotice(null)}>关闭</button></div>
+    </TaskDialog>}
   </div>;
 }

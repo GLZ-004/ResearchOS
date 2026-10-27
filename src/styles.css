@@ -261,6 +261,14 @@ button.record-title-button:hover:not(:disabled),button.record-title-button:disab
 .record-category { padding: 0 7px; border: 1px solid var(--line); border-radius: 999px; color: var(--text-secondary); font-size: 11px; line-height: 18px; }
 .record-note { margin-top: 5px; color: var(--text-secondary); font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 .record-note.clamp { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.record-body .record-note:first-child { margin-top: 5px; }
+.record-body .record-note + .record-note { margin-top: 8px; }
+.record-table { width: 100%; margin: 8px 0; border-collapse: collapse; font-size: 13px; }
+.record-table th,.record-table td { padding: 4px 8px; border: 1px solid var(--line); text-align: left; overflow-wrap: anywhere; }
+.record-table th { background: var(--surface-secondary); font-weight: 500; }
+.record-body-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-bottom: 4px; font-weight: 400; }
+.record-body-tools button { padding: 2px 8px; border: 0; background: transparent; color: var(--interaction); font-size: 12px; }
+.record-body-tools span { color: var(--text-muted); font-size: 12px; }
 .record-menu > button { opacity: 0; }
 .record-row:hover .record-menu > button,.record-row:focus-within .record-menu > button,.record-menu > button[aria-expanded='true'] { opacity: 1; }
 .record-fields { display: grid; grid-template-columns: minmax(0,1.4fr) minmax(0,1fr); gap: var(--space-3); }
@@ -326,6 +334,7 @@ button.calendar-title:hover:not(:disabled) { background: var(--hover); }
 .backup-change:hover:not(:disabled) { background: transparent; text-decoration: underline; }
 .backup-note { display: block; margin-top: 2px; color: var(--text-muted); font-size: 12px; }
 .backup-hint { display: block; margin-top: 4px; color: var(--text-secondary); font-size: 12px; }
+.backup-source { margin-bottom: var(--space-2); color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .backup-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: 18px; }
 .backup-section { margin-bottom: var(--space-2); font-size: 13px; font-weight: 600; }
 .backup-list { max-height: 200px; margin: 0 0 var(--space-2); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); }

@@ -6,7 +6,7 @@ import type { Snapshot } from '../src/types';
 
 const db=vi.hoisted(()=>({loadSnapshot:vi.fn(),databasePath:vi.fn(),mutateSnapshot:vi.fn(),deleteImpact:vi.fn()}));
 vi.mock('../src/services/database',()=>db);
-const backup=vi.hoisted(()=>({autoBackup:vi.fn(),backupStatus:vi.fn(),manualBackup:vi.fn(),restoreBackup:vi.fn(),restoreFromFile:vi.fn(),chooseBackupDirectory:vi.fn()}));
+const backup=vi.hoisted(()=>({autoBackup:vi.fn(),backupStatus:vi.fn(),manualBackup:vi.fn(),restoreBackup:vi.fn(),restoreBackupPath:vi.fn(),pickBackupFile:vi.fn(),chooseBackupDirectory:vi.fn()}));
 vi.mock('../src/services/backup',async importOriginal=>({
   ...(await importOriginal<typeof import('../src/services/backup')>()),
   ...backup,
@@ -81,16 +81,24 @@ describe('数据备份与恢复',()=>{
     expect(screen.getByRole('button',{name:'待办 0'})).toBeInTheDocument();
   });
 
-  it('备份到文件成功后显示保存路径并刷新列表',async()=>{
-    backup.manualBackup.mockResolvedValue('D:\\外部备份\\researchos-backup-20261027-170000.db');
+  it('备份到文件成功后显示保存路径，列表立刻出现刚做的手动备份',async()=>{
+    backup.manualBackup.mockResolvedValue('C:\\数据\\backups\\researchos-backup-20261027-170000.db');
+    backup.backupStatus
+      .mockResolvedValueOnce({directory:'C:\\数据\\backups',backups:structuredClone(files)})
+      .mockResolvedValue({directory:'C:\\数据\\backups',backups:[
+        {name:'researchos-backup-20261027-170000.db',path:'C:\\数据\\backups\\researchos-backup-20261027-170000.db',bytes:4096},
+        ...structuredClone(files),
+      ]});
     const {user,dialog}=await open();
     await user.click(within(dialog).getByRole('button',{name:'备份到文件…'}));
     await waitFor(()=>expect(backup.manualBackup).toHaveBeenCalledTimes(1));
-    expect(await within(dialog).findByRole('status')).toHaveTextContent('已备份到 D:\\外部备份');
+    expect(await within(dialog).findByRole('status')).toHaveTextContent('已备份到 C:\\数据\\backups');
     expect(backup.backupStatus).toHaveBeenCalledTimes(2);
+    expect(await within(dialog).findByText('手动备份 2026-10-27 17:00')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button',{name:'恢复手动备份 2026-10-27 17:00'})).toBeEnabled();
   });
 
-  it('恢复前展示覆盖风险，确认后调用恢复并刷新界面数据',async()=>{
+  it('恢复前展示覆盖风险，成功后弹出可关闭的「恢复完成」窗口',async()=>{
     backup.restoreBackup.mockResolvedValue({
       snapshot:{...base,experiments:[{...timed,id:'restored',title:'恢复出来的记录',record_date:'2026-10-20',record_time:'10:00',category:'',description:''}]},
       safety:'C:\\数据\\backups\\researchos-before-restore-20261027-170100.db',
@@ -101,9 +109,12 @@ describe('数据备份与恢复',()=>{
     expect(within(dialog).getByText(/恢复前会自动把当前数据库另存/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button',{name:'确认恢复'}));
     await waitFor(()=>expect(backup.restoreBackup).toHaveBeenCalledWith('researchos-auto-20261027-163000.db'));
-    expect(await within(dialog).findByRole('status')).toHaveTextContent('恢复前的数据库保存在 C:\\数据\\backups\\researchos-before-restore-20261027-170100.db');
-    await user.click(within(dialog).getByRole('button',{name:'关闭'}));
+    const done=await screen.findByRole('dialog',{name:'恢复完成'});
+    expect(done).toHaveTextContent('已恢复「自动备份 2026-10-27 16:30」');
+    expect(done).toHaveTextContent('C:\\数据\\backups\\researchos-before-restore-20261027-170100.db');
     expect(screen.queryByRole('dialog',{name:'数据备份与恢复'})).not.toBeInTheDocument();
+    await user.click(within(done).getByRole('button',{name:'关闭'}));
+    expect(screen.queryByRole('dialog',{name:'恢复完成'})).not.toBeInTheDocument();
     await user.click(screen.getByRole('button',{name:'记录'}));
     expect(screen.getByRole('button',{name:'恢复出来的记录'})).toBeInTheDocument();
   });
@@ -120,14 +131,26 @@ describe('数据备份与恢复',()=>{
     expect(backup.restoreBackup).toHaveBeenCalledTimes(1);
   });
 
-  it('从文件恢复取消后不调用恢复',async()=>{
-    backup.restoreFromFile.mockResolvedValue(null);
+  it('「从文件恢复…」直接打开文件选择窗口，选完再确认',async()=>{
+    backup.pickBackupFile.mockResolvedValue('D:\\外部\\我的备份.db');
+    backup.restoreBackupPath.mockResolvedValue({snapshot:structuredClone(base),safety:'C:\\数据\\backups\\researchos-before-restore-20261027-170200.db'});
     const {user,dialog}=await open();
     await user.click(within(dialog).getByRole('button',{name:'从文件恢复…'}));
-    expect(within(dialog).getByText(/将用选中的文件覆盖当前数据库/)).toBeInTheDocument();
+    await waitFor(()=>expect(backup.pickBackupFile).toHaveBeenCalledTimes(1));
+    expect(within(dialog).getByText(/将用「我的备份\.db」覆盖当前数据库/)).toBeInTheDocument();
+    expect(within(dialog).getByText('D:\\外部\\我的备份.db')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button',{name:'确认恢复'}));
-    await waitFor(()=>expect(backup.restoreFromFile).toHaveBeenCalledTimes(1));
-    expect(within(dialog).queryByRole('status')).not.toBeInTheDocument();
+    await waitFor(()=>expect(backup.restoreBackupPath).toHaveBeenCalledWith('D:\\外部\\我的备份.db'));
+    expect(await screen.findByRole('dialog',{name:'恢复完成'})).toBeInTheDocument();
+  });
+
+  it('取消文件选择时不进入确认',async()=>{
+    backup.pickBackupFile.mockResolvedValue(null);
+    const {user,dialog}=await open();
+    await user.click(within(dialog).getByRole('button',{name:'从文件恢复…'}));
+    await waitFor(()=>expect(backup.pickBackupFile).toHaveBeenCalledTimes(1));
+    expect(within(dialog).queryByText(/覆盖当前数据库/)).not.toBeInTheDocument();
+    expect(backup.restoreBackupPath).not.toHaveBeenCalled();
   });
 
   it('自动备份失败时页头提示，点开可看到原因',async()=>{

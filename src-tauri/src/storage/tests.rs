@@ -518,6 +518,34 @@ fn backup_directory_rejects_missing_folder_and_keeps_existing_choice() {
 }
 
 #[test]
+fn manual_backup_in_the_folder_is_listed_and_never_pruned() {
+    tauri::async_runtime::block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        std::fs::create_dir_all(p.database.parent().unwrap()).unwrap();
+        let state = storage(root.path());
+        let pool = state.pool().await.unwrap();
+        database::mutate(&pool, vec![task_record("手动备份可见")])
+            .await
+            .unwrap();
+        std::fs::create_dir_all(&p.backups).unwrap();
+        let target = p.backups.join("researchos-backup-20260101-080000.db");
+        state.backup_to(&target).await.unwrap();
+        pool.close().await;
+
+        let status = state.list_backups().await.unwrap();
+        assert_eq!(status.backups.len(), 1, "刚做的手动备份应立刻出现在列表里");
+        assert_eq!(
+            status.backups[0].name,
+            "researchos-backup-20260101-080000.db"
+        );
+
+        prune_auto(&p.backups, 0);
+        assert!(target.exists(), "自动清理只处理自动备份，不能删手动备份");
+    });
+}
+
+#[test]
 fn restore_uses_backup_and_keeps_safety_copy() {
     tauri::async_runtime::block_on(async {
         let root = tempfile::tempdir().unwrap();

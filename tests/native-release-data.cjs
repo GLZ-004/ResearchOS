@@ -12,7 +12,19 @@ const work=fs.mkdtempSync(path.join(artifactDir,'demo-db-'));
 const source=path.resolve('release/ResearchOS-1.2.0/researchos.db');
 const database=path.join(work,`researchos.${identifier}.db`);
 fs.copyFileSync(source,database);
-fs.copyFileSync(path.resolve('release/ResearchOS-1.4.0/.test-build.exe'),path.join(work,'ResearchOS.exe'));
+// 用测试标识的同版本构建生成演示库，避免把自动备份写进用户的真实备份目录。
+// 未单独构建时，复用以前原生验证留下的副本（数据库结构一致）。
+const candidates=[
+  process.env.DEMO_EXE,
+  path.resolve('release/ResearchOS-1.4.0/.test-build.exe'),
+  ...fs.existsSync(path.resolve('artifacts/backup-verification'))
+    ? fs.readdirSync(path.resolve('artifacts/backup-verification'))
+        .filter(name=>name.startsWith('native-copy-'))
+        .map(name=>path.resolve('artifacts/backup-verification',name,'ResearchOS.exe'))
+    : [],
+].filter(candidate=>candidate && fs.existsSync(candidate));
+if(!candidates.length)throw new Error('找不到测试标识的构建：先运行 tauri build --config tests/tauri.backup.conf.json，或用 DEMO_EXE 指定');
+fs.copyFileSync(candidates[0],path.join(work,'ResearchOS.exe'));
 const port=9234;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const log=label=>console.log(`[${new Date().toISOString()}] ${label}`);
@@ -21,7 +33,7 @@ const records=[
  {title:'SPS 烧结',date:'2025-11-05',time:'14:10',category:'合成',description:'1750 ℃ / 40 MPa / 8 min，升温速率 100 ℃·min⁻¹。'},
  {title:'硬度测试',date:'2026-06-18',time:'10:00',category:'测试',description:'HV5 载荷，取 5 点平均，去掉最高最低各一点。'},
  {title:'SPS 烧结',date:'2026-10-20',time:'09:00',category:'合成',description:'升温 100 ℃/min，1800 ℃ 保温 10 min，随炉冷却。'},
- {title:'硬度与密度',date:'2026-10-20',time:'19:00',category:'测试',description:'阿基米德法测密度；HV5 硬度 5 点，均值 18.4 GPa。'},
+ {title:'硬度与密度',date:'2026-10-20',time:'19:00',category:'测试',description:'阿基米德法测密度；HV5 硬度取 5 点。\n| 位置 | 硬度 HV5 | 备注 |\n| --- | --- | --- |\n| 边缘 | 18.9 | 距边缘 1 mm |\n| 中心 | 18.4 |  |'},
  {title:'数据整理',date:'2026-10-27',time:'16:40',category:'讨论',description:'整理本月三组样品的致密度与硬度对比，准备下次组会。'},
 ];
 let instance;

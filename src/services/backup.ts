@@ -36,17 +36,28 @@ export async function restoreBackup(name: string): Promise<RestoreResult> {
   return invoke<RestoreResult>('backup_restore', { name });
 }
 
-export async function restoreFromFile(): Promise<RestoreResult | null> {
+/** 只打开文件选择窗口，返回选中的路径；恢复要等用户在界面上确认。 */
+export async function pickBackupFile(): Promise<string | null> {
   ensure();
-  return invoke<RestoreResult | null>('backup_restore_file');
+  return invoke<string | null>('backup_pick_file');
+}
+
+export async function restoreBackupPath(path: string): Promise<RestoreResult> {
+  ensure();
+  return invoke<RestoreResult>('backup_restore_path', { path });
+}
+
+export function fileName(path: string) {
+  return path.split(/[\\/]/).pop() || path;
 }
 
 /** 备份文件名内嵌本地时间戳，直接解析成可读标签，避免再做时区换算。 */
 export function backupLabel(name: string): string {
-  const match=/^researchos-(auto|before-restore)-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.db$/.exec(name);
+  const match=/^researchos-(auto|backup|before-restore)-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.db$/.exec(name);
   if (!match) return name;
   const [,kind,year,month,day,hour,minute]=match;
-  return `${kind==='auto'?'自动备份':'恢复前保存'} ${year}-${month}-${day} ${hour}:${minute}`;
+  const prefix=kind==='auto'?'自动备份':kind==='backup'?'手动备份':'恢复前保存';
+  return `${prefix} ${year}-${month}-${day} ${hour}:${minute}`;
 }
 
 export function sizeLabel(bytes: number): string {

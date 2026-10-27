@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import TaskDialog from '../tasks/TaskDialog';
 import { categories } from '../../services/experiments';
+import { tableSkeleton } from '../../services/recordBody';
 import type { Experiment } from '../../types';
 
 export default function RecordEditor({ draft, creating, busy, error, onClose, onSave }: {
@@ -13,6 +14,20 @@ export default function RecordEditor({ draft, creating, busy, error, onClose, on
   const [category,setCategory]=useState(draft.category);
   const [description,setDescription]=useState(draft.description);
   const [validation,setValidation]=useState<string | null>(null);
+  const body=useRef<HTMLTextAreaElement>(null);
+  function insertTable() {
+    const skeleton=`\n${tableSkeleton}\n`;
+    const area=body.current;
+    if (!area) { setDescription(value => `${value}${skeleton}`); return; }
+    const start=area.selectionStart ?? description.length;
+    const end=area.selectionEnd ?? start;
+    setDescription(`${description.slice(0,start)}${skeleton}${description.slice(end)}`);
+    requestAnimationFrame(() => {
+      area.focus();
+      const caret=start+skeleton.length;
+      area.setSelectionRange(caret,caret);
+    });
+  }
   return <TaskDialog title={creating ? '新建记录' : '编辑记录'} busy={busy} onClose={onClose}>
     <form onSubmit={event => {
       event.preventDefault(); if (busy) return;
@@ -34,7 +49,11 @@ export default function RecordEditor({ draft, creating, busy, error, onClose, on
         </div>
         <input aria-label="类型" placeholder="可留空，或输入自定义类型" value={category} disabled={busy} onChange={event => setCategory(event.target.value)} />
       </div>
-      <label>正文<textarea rows={9} value={description} placeholder="目的、步骤、现象、结果…" disabled={busy} onChange={event => setDescription(event.target.value)} /></label>
+      <div className="record-body-tools">
+        <button type="button" className="text-button" disabled={busy} onClick={insertTable}>插入表格</button>
+        <span>用 | 分隔单元格，第二行写 ---，空行结束表格</span>
+      </div>
+      <label>正文<textarea ref={body} rows={9} value={description} placeholder="目的、步骤、现象、结果…" disabled={busy} onChange={event => setDescription(event.target.value)} /></label>
       {(validation || error) && <p role="alert" className="form-error">{validation || error}</p>}
       <div className="dialog-actions"><button type="button" disabled={busy} onClick={onClose}>取消</button><button type="submit" className="primary" disabled={busy}>{busy ? '保存中…' : creating ? '创建记录' : '保存修改'}</button></div>
     </form>

@@ -195,6 +195,26 @@ describe('实验记录页',()=>{
     expect(screen.queryByRole('region',{name:'2026-10-15 的实验记录'})).not.toBeInTheDocument();
   });
 
+  it('正文里的表格在展开后渲染成表格，折叠时只显示文字预览',async()=>{
+    const user=await open([record({id:'r1',title:'烧结记录',description:'结果如下\n| 参数 | 值 |\n| --- | --- |\n| 温度 | 1750 ℃ |'})]);
+    expect(screen.getByText('结果如下')).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button',{name:'烧结记录'}));
+    const table=screen.getByRole('table');
+    expect(within(table).getByRole('columnheader',{name:'参数'})).toBeInTheDocument();
+    expect(within(table).getByRole('cell',{name:'1750 ℃'})).toBeInTheDocument();
+  });
+
+  it('编辑器可以插入表格骨架',async()=>{
+    const user=await open();
+    await user.click(screen.getByRole('button',{name:'+ 新建记录'}));
+    const dialog=screen.getByRole('dialog',{name:'新建记录'});
+    await user.click(within(dialog).getByRole('button',{name:'插入表格'}));
+    const body=(within(dialog).getByLabelText('正文') as HTMLTextAreaElement).value;
+    expect(body).toContain('| 项目 | 值 | 备注 |');
+    expect(body).toContain('| --- | --- | --- |');
+  });
+
   it('保存期间锁定重复提交与页面切换，失败时保留输入',async()=>{
     let resolve!:(value:Snapshot)=>void;
     db.mutateSnapshot.mockImplementation(()=>new Promise<Snapshot>(done=>{resolve=done;}));

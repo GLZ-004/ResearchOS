@@ -176,11 +176,12 @@ async fn backup_restore(
     finish_restore(&instances, source).await
 }
 
+/// 只负责选文件，恢复由用户在确认弹窗里同意后再调用 `backup_restore_path`。
 #[tauri::command]
-async fn backup_restore_file(
+async fn backup_pick_file(
     window: tauri::WebviewWindow,
     instances: tauri::State<'_, PortableStorage>,
-) -> Result<Option<RestoreResult>, String> {
+) -> Result<Option<String>, String> {
     let start = instances.backups().await?;
     let chosen = tauri::async_runtime::spawn_blocking(move || {
         window
@@ -193,12 +194,25 @@ async fn backup_restore_file(
             .blocking_pick_file()
     })
     .await
-    .map_err(|error| format!("恢复失败：{error}"))?;
+    .map_err(|error| format!("选择备份文件失败：{error}"))?;
     let Some(file) = chosen else { return Ok(None) };
-    let path = file
-        .into_path()
-        .map_err(|error| format!("无法读取备份位置：{error}"))?;
-    Ok(Some(finish_restore(&instances, path).await?))
+    Ok(Some(
+        file.into_path()
+            .map_err(|error| format!("无法读取备份位置：{error}"))?
+            .to_string_lossy()
+            .into_owned(),
+    ))
+}
+
+#[tauri::command]
+async fn backup_restore_path(
+    instances: tauri::State<'_, PortableStorage>,
+    path: String,
+) -> Result<RestoreResult, String> {
+    if path.trim().is_empty() {
+        return Err("备份文件路径无效。".into());
+    }
+    finish_restore(&instances, std::path::PathBuf::from(path)).await
 }
 
 pub fn run() {
@@ -233,7 +247,8 @@ pub fn run() {
             backup_choose_directory,
             backup_manual,
             backup_restore,
-            backup_restore_file,
+            backup_pick_file,
+            backup_restore_path,
             export::export_sample_txt
         ])
         .run(tauri::generate_context!())

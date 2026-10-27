@@ -1,16 +1,22 @@
 import { useEffect, useState } from 'react';
 import TaskDialog from '../tasks/TaskDialog';
-import { backupLabel, backupStatus, chooseBackupDirectory, manualBackup, restoreBackup, restoreFromFile, sizeLabel } from '../../services/backup';
+import {
+  backupLabel, backupStatus, chooseBackupDirectory, fileName,
+  manualBackup, pickBackupFile, restoreBackup, restoreBackupPath, sizeLabel,
+} from '../../services/backup';
 import type { BackupFile, RestoreResult } from '../../services/backup';
 import { databasePath } from '../../services/database';
 import type { Snapshot } from '../../types';
 
-type Pending = { kind: 'file' } | { kind: 'backup'; file: BackupFile };
+type Pending = { kind: 'path'; path: string } | { kind: 'backup'; file: BackupFile };
 
 function message(reason: unknown) { return reason instanceof Error ? reason.message : String(reason); }
+function pendingLabel(pending: Pending) {
+  return pending.kind==='path' ? fileName(pending.path) : backupLabel(pending.file.name);
+}
 
-export default function BackupDialog({ snapshot, onRestored, onClose }: {
-  snapshot: Snapshot; onRestored: (next: Snapshot) => void; onClose: () => void;
+export default function BackupDialog({ snapshot, onRestored, onDone, onClose }: {
+  snapshot: Snapshot; onRestored: (next: Snapshot) => void; onDone: (message: string) => void; onClose: () => void;
 }) {
   const [directory,setDirectory]=useState<string | null>(null);
   const [database,setDatabase]=useState<string | null>(null);
@@ -47,22 +53,27 @@ export default function BackupDialog({ snapshot, onRestored, onClose }: {
     });
   }
 
-  function applyRestore(result: RestoreResult) {
+  /** 直接打开文件选择窗口，选完再让用户确认覆盖。 */
+  function startFileRestore() {
+    setNotice(null);
+    void run(async () => {
+      const path=await pickBackupFile();
+      if (path) setPending({ kind: 'path', path });
+    });
+  }
+
+  function applyRestore(result: RestoreResult, label: string) {
     onRestored(result.snapshot);
     setPending(null);
-    setNotice(`已恢复备份；恢复前的数据库保存在 ${result.safety}`);
+    onDone(`已恢复「${label}」。恢复前的数据库另存为：${result.safety}`);
   }
 
   function confirmRestore() {
     if (!pending) return;
     void run(async () => {
-      if (pending.kind==='file') {
-        const result=await restoreFromFile();
-        if (result) applyRestore(result);
-      } else {
-        applyRestore(await restoreBackup(pending.file.name));
-      }
-      await refresh();
+      const label=pendingLabel(pending);
+      if (pending.kind==='path') applyRestore(await restoreBackupPath(pending.path),label);
+      else applyRestore(await restoreBackup(pending.file.name),label);
     });
   }
 
@@ -86,7 +97,8 @@ export default function BackupDialog({ snapshot, onRestored, onClose }: {
     {notice && <p role="status" className="backup-notice">{notice}</p>}
     {pending
       ? <div className="backup-confirm">
-        <p>将用{pending.kind==='file'?'选中的文件':`「${backupLabel(pending.file.name)}」`}覆盖当前数据库。恢复前会自动把当前数据库另存到备份目录；恢复失败会自动回滚。</p>
+        <p>将用「{pendingLabel(pending)}」覆盖当前数据库。恢复前会自动把当前数据库另存到备份目录；恢复失败会自动回滚。</p>
+        {pending.kind==='path' && <p className="backup-source">{pending.path}</p>}
         <p className="muted">当前数据将被替换：{counts}。</p>
         <div className="dialog-actions">
           <button disabled={busy} onClick={() => setPending(null)}>取消</button>
@@ -96,7 +108,7 @@ export default function BackupDialog({ snapshot, onRestored, onClose }: {
       : <>
         <div className="backup-actions">
           <button className="primary" disabled={busy} onClick={backupNow}>备份到文件…</button>
-          <button disabled={busy} onClick={() => { setNotice(null); setPending({ kind: 'file' }); }}>从文件恢复…</button>
+          <button disabled={busy} onClick={startFileRestore}>从文件恢复…</button>
         </div>
         <h3 className="backup-section">已有备份</h3>
         {backups.length===0

@@ -14,6 +14,7 @@ use tauri::async_runtime::Mutex;
 pub const AUTO_BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 pub const AUTO_BACKUP_KEEP: usize = 3;
 const AUTO_PREFIX: &str = "researchos-auto-";
+const MANUAL_PREFIX: &str = "researchos-backup-";
 const SAFETY_PREFIX: &str = "researchos-before-restore-";
 const SETTINGS_FILE: &str = "settings.json";
 
@@ -446,7 +447,10 @@ fn prune_auto(folder: &Path, keep: usize) {
 }
 
 fn is_backup_name(name: &str) -> bool {
-    (name.starts_with(AUTO_PREFIX) || name.starts_with(SAFETY_PREFIX)) && name.ends_with(".db")
+    (name.starts_with(AUTO_PREFIX)
+        || name.starts_with(MANUAL_PREFIX)
+        || name.starts_with(SAFETY_PREFIX))
+        && name.ends_with(".db")
 }
 
 fn settings_path(paths: &StoragePaths) -> PathBuf {
