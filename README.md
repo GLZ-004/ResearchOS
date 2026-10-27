@@ -1,6 +1,6 @@
 # ResearchOS 1.4.0
 
-Windows 本地科研记录应用，使用 Tauri 2、React、TypeScript、Vite 和 SQLite 构建。当前源码版本为 **1.4.0**，本次补齐备份与恢复，并让日历可以直接跳到多年前的月份；1.4.0 便携包已在本机生成，GitHub Release 线上最新仍是 [v1.2.0](https://github.com/GLZ-004/ResearchOS/releases/tag/v1.2.0)。变化见 [更新记录](CHANGELOG.md)。
+Windows 本地科研记录应用，使用 Tauri 2、React、TypeScript、Vite 和 SQLite 构建。当前版本 **1.4.0**，新增实验记录与备份恢复，并让日历可以直接跳到多年前的月份。变化见 [更新记录](CHANGELOG.md)。
 
 ## 功能
 
@@ -15,11 +15,11 @@ Windows 本地科研记录应用，使用 Tauri 2、React、TypeScript、Vite �
 
 ## 下载
 
-1.4.0 便携包已生成本地目录 `release/ResearchOS-1.4.0/`，压缩包为 `release/ResearchOS-1.4.0-windows-x64.zip`；GitHub Release 尚未发布 1.4.0，线上最新仍是 [v1.2.0](https://github.com/GLZ-004/ResearchOS/releases/tag/v1.2.0)。
+前往 [GitHub Release](https://github.com/GLZ-004/ResearchOS/releases/tag/v1.4.0) 下载：
 
 - `ResearchOS-1.4.0-windows-x64.zip`：Windows x64 便携包，含 EXE、演示数据库和使用说明。解压后运行 `ResearchOS.exe`。
-- `ResearchOS.exe`：仅程序，供已有数据的用户更新。退出旧程序后替换 EXE，保留自己的数据库及附属文件。
-- `SHA256SUMS.txt`：包内 EXE 与数据库的校验值；压缩包本身的校验值见 `release/SHA256SUMS-1.4.0.txt`。
+- `ResearchOS-1.4.0-windows-x64.exe`：仅程序，供已有数据的用户更新。退出旧程序后替换 EXE，保留自己的数据库及附属文件。
+- `SHA256SUMS.txt`：下载文件校验值。
 
 演示数据库随便携包提供，未写入源码或嵌入 EXE。已有记录时不要用包内演示数据库覆盖自己的数据库。界面优先使用本机苹方，未安装时使用系统无衬线字体；发布包不附带字体文件。
 
