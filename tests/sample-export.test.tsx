@@ -6,6 +6,8 @@ import type { Snapshot } from '../src/types';
 
 const mocks=vi.hoisted(()=>({loadSnapshot:vi.fn(),mutateSnapshot:vi.fn(),deleteImpact:vi.fn(),invoke:vi.fn()}));
 vi.mock('../src/services/database',()=>mocks);
+const backupMock=vi.hoisted(()=>({autoBackup:vi.fn()}));
+vi.mock('../src/services/backup',()=>backupMock);
 vi.mock('@tauri-apps/api/core',()=>({invoke:mocks.invoke,isTauri:()=>true}));
 const timed={created_at:'',updated_at:''};
 const fixture:Snapshot={tasks:[],projects:[{...timed,id:'p',name:'材料'}],samples:[{...timed,id:'s',project_id:'p',name:'Cr/025:*?',composition:'Mo₂NiB₂\n自由文本'}],stages:[
@@ -16,8 +18,8 @@ const fixture:Snapshot={tasks:[],projects:[{...timed,id:'p',name:'材料'}],samp
   {id:'a2',stage_id:'a',name:'气氛',value:'Ar / 未测',unit:'',sort_order:1},
   {id:'a1',stage_id:'a',name:'温度',value:'1200–1300',unit:'℃',sort_order:0},
   {id:'b1',stage_id:'b',name:'不导出参数',value:'隐藏',unit:'',sort_order:0},
-]};
-beforeEach(()=>{vi.resetAllMocks();mocks.loadSnapshot.mockResolvedValue(structuredClone(fixture));mocks.invoke.mockResolvedValue('D:\\导出\\实验记录.txt');});
+],experiments:[]};
+beforeEach(()=>{vi.resetAllMocks();backupMock.autoBackup.mockResolvedValue(null);mocks.loadSnapshot.mockResolvedValue(structuredClone(fixture));mocks.invoke.mockResolvedValue('D:\\导出\\实验记录.txt');});
 async function openExport() {
   const user=userEvent.setup();render(<App/>);
   await screen.findByRole('button',{name:'待办 0'});

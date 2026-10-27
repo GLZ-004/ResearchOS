@@ -5,14 +5,14 @@ import App from '../src/App';
 
 const { loadSnapshot } = vi.hoisted(() => ({ loadSnapshot: vi.fn() }));
 vi.mock('../src/services/database', () => ({ loadSnapshot }));
-const empty = { tasks: [], projects: [], samples: [], stages: [], stage_parameters: [] };
+const empty = { tasks: [], projects: [], samples: [], stages: [], stage_parameters: [], experiments: [] };
 
 describe('阶段 2 数据库界面', () => {
   beforeEach(() => loadSnapshot.mockResolvedValue(empty));
-  it('读取空数据库，仅保留两个页面和三个空分组，不显示演示内容', async () => {
+  it('读取空数据库，仅保留三个页面和三个空分组，不显示演示内容', async () => {
     render(<App />);
     expect(await screen.findByRole('button', { name: '正在进行 0' })).toBeInTheDocument();
-    expect(within(screen.getByRole('navigation')).getAllByRole('button')).toHaveLength(2);
+    expect(within(screen.getByRole('navigation')).getAllByRole('button')).toHaveLength(3);
     expect(screen.queryByText(/演示数据/)).not.toBeInTheDocument();
     expect(screen.queryByText('暂无任务')).not.toBeInTheDocument();
     expect(within(screen.getByRole('navigation')).getByRole('button',{name:'任务'})).toHaveAttribute('aria-current','page');

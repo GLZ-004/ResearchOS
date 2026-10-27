@@ -198,7 +198,7 @@ fn forward_migration_preserves_records_and_foreign_keys_are_per_connection() {
             })
             .collect::<Vec<_>>();
         versions.push(sqlx::migrate::Migration::new(
-            2,
+            3,
             "test_forward_upgrade".into(),
             sqlx::migrate::MigrationType::ReversibleUp,
             "CREATE INDEX test_task_title_index ON tasks(title);".into(),
@@ -330,7 +330,7 @@ fn stable_order_and_atomic_migration_failure() {
         let before = snapshot(&pool).await.unwrap();
         assert!(before.tasks[0].id < before.tasks[1].id);
         let migration = sqlx::migrate::Migration::new(
-            2,
+            3,
             "broken".into(),
             sqlx::migrate::MigrationType::ReversibleUp,
             "CREATE TABLE should_rollback (id TEXT); INSERT INTO not_a_table VALUES(1);".into(),
@@ -411,6 +411,140 @@ fn related_creates_are_atomic_and_date_status_constraints_hold() {
         assert!(ensure_migrated(&pool).await.is_err());
         assert!(ensure_migrated(&pool).await.is_err());
         assert_eq!(snapshot(&pool).await.unwrap(), before);
+        pool.close().await;
+    });
+}
+
+fn experiment(title: &str, date: &str, time: &str) -> serde_json::Value {
+    json!({"entity":"experiment","title":title,"record_date":date,"record_time":time,"category":"合成","description":"多行\n记录 ' ; DROP TABLE experiments; --"})
+}
+
+fn experiment_change(title: &str, date: &str, time: &str) -> Mutation {
+    create(experiment(title, date, time))
+}
+
+#[test]
+fn experiment_records_survive_reopen_and_sort_by_date_then_time() {
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("experiments.db");
+        let pool = open(&path).await;
+        migrate(&pool).await.unwrap();
+        assert!(snapshot(&pool).await.unwrap().experiments.is_empty());
+        let early = mutate(
+            &pool,
+            vec![experiment_change("早班样品", "2026-10-15", "09:00")],
+        )
+        .await
+        .unwrap()
+        .remove(0);
+        let late = mutate(
+            &pool,
+            vec![experiment_change("晚班样品", "2026-10-15", "19:00")],
+        )
+        .await
+        .unwrap()
+        .remove(0);
+        let next_day = mutate(
+            &pool,
+            vec![experiment_change("次日复测", "2026-10-16", "08:30")],
+        )
+        .await
+        .unwrap()
+        .remove(0);
+        let ordered: Vec<String> = snapshot(&pool)
+            .await
+            .unwrap()
+            .experiments
+            .into_iter()
+            .map(|held| held.id)
+            .collect();
+        assert_eq!(ordered, vec![next_day.clone(), early, late]);
+        // 日期与时间都精确到分钟，编辑器改到另一天时一并保存。
+        mutate(
+            &pool,
+            vec![update(
+                &next_day,
+                experiment("次日复测", "2026-10-14", "19:05"),
+            )],
+        )
+        .await
+        .unwrap();
+        let moved = snapshot(&pool).await.unwrap().experiments;
+        assert_eq!(
+            (moved[2].record_date.as_str(), moved[2].record_time.as_str()),
+            ("2026-10-14", "19:05")
+        );
+        assert_eq!(moved[2].category, "合成");
+        pool.close().await;
+        let pool = open(&path).await;
+        migrate(&pool).await.unwrap();
+        assert_eq!(snapshot(&pool).await.unwrap().experiments.len(), 3);
+        let impact = delete_impact(&pool, Entity::Experiment, &next_day)
+            .await
+            .unwrap();
+        assert_eq!(
+            (impact.samples, impact.stages, impact.stage_parameters),
+            (0, 0, 0)
+        );
+        assert!(mutate(&pool, vec![delete("experiment", &next_day, false)])
+            .await
+            .is_err());
+        let after = mutate_snapshot(&pool, vec![delete("experiment", &next_day, true)])
+            .await
+            .unwrap();
+        assert_eq!(after.experiments.len(), 2);
+        // 记录与项目、样品、任务彼此独立，删除记录不影响其他表。
+        assert_eq!(after.samples.len(), 0);
+        pool.close().await;
+    });
+}
+
+#[test]
+fn experiment_date_and_time_constraints_reject_invalid_values() {
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = open(&dir.path().join("experiment-constraints.db")).await;
+        migrate(&pool).await.unwrap();
+        for date in ["2025-02-29", "2026-02-30", "2026-13-01", "2026-1-05", ""] {
+            assert!(
+                mutate(&pool, vec![experiment_change("坏日期", date, "19:00")])
+                    .await
+                    .is_err(),
+                "accepted invalid date {date}"
+            );
+        }
+        for time in ["24:00", "19:60", "9:00", "19:0", "", "19-00", "19:00:00"] {
+            assert!(
+                mutate(&pool, vec![experiment_change("坏时间", "2026-10-15", time)])
+                    .await
+                    .is_err(),
+                "accepted invalid time {time}"
+            );
+        }
+        assert!(
+            mutate(&pool, vec![experiment_change("   ", "2026-10-15", "19:00")])
+                .await
+                .is_err()
+        );
+        // 日期与时间都是必填字段：缺少任意一个在反序列化阶段就被拒绝。
+        assert!(serde_json::from_value::<Mutation>(
+            json!({"operation":"create","record":{"entity":"experiment","title":"缺时间","record_date":"2026-10-15"}})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<Mutation>(
+            json!({"operation":"create","record":{"entity":"experiment","title":"缺日期","record_time":"19:00"}})
+        )
+        .is_err());
+        let saved = mutate(
+            &pool,
+            vec![experiment_change("边界时间", "2024-02-29", "23:59")],
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.len(), 1);
+        let records = snapshot(&pool).await.unwrap().experiments;
+        assert_eq!(records[0].record_time, "23:59");
         pool.close().await;
     });
 }

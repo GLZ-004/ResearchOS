@@ -5,11 +5,20 @@ mod tasks;
 
 use database::{DeleteImpact, Entity, Mutation, Snapshot};
 use sqlx::SqlitePool;
-use storage::{PortableStorage, StoragePaths};
+use storage::{BackupStatus, PortableStorage, StoragePaths};
 use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
 
 async fn pool(storage: &PortableStorage) -> Result<SqlitePool, String> {
     storage.pool().await
+}
+
+#[derive(serde::Serialize)]
+struct RestoreResult {
+    /// 恢复后的完整快照，界面据此直接刷新，不需要再次读取。
+    snapshot: Snapshot,
+    /// 恢复前自动保存的当前数据库，失败时可供手工回退。
+    safety: String,
 }
 
 #[tauri::command]
@@ -66,6 +75,100 @@ async fn task_action(
         .map_err(|e| format!("任务保存失败：{e}"))
 }
 
+#[tauri::command]
+async fn backup_auto(
+    instances: tauri::State<'_, PortableStorage>,
+) -> Result<Option<String>, String> {
+    instances
+        .auto_backup()
+        .await
+        .map(|path| path.map(|path| path.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+fn backup_list(instances: tauri::State<'_, PortableStorage>) -> Result<BackupStatus, String> {
+    instances.list_backups()
+}
+
+#[tauri::command]
+async fn backup_manual(
+    window: tauri::WebviewWindow,
+    instances: tauri::State<'_, PortableStorage>,
+) -> Result<Option<String>, String> {
+    let default_name = format!("researchos-backup-{}.db", instances.timestamp().await?);
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("备份数据库")
+            .add_filter("SQLite 数据库", &["db"])
+            .set_file_name(default_name)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|error| format!("备份失败：{error}"))?;
+    let Some(file) = chosen else { return Ok(None) };
+    let path = file
+        .into_path()
+        .map_err(|error| format!("无法读取保存位置：{error}"))?;
+    if !path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("db"))
+    {
+        return Err("请将备份保存为 .db 文件，再重新备份。".into());
+    }
+    instances.backup_to(&path).await?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+async fn finish_restore(
+    instances: &PortableStorage,
+    source: std::path::PathBuf,
+) -> Result<RestoreResult, String> {
+    let safety = instances.restore_from(&source).await?;
+    Ok(RestoreResult {
+        snapshot: database::snapshot(&pool(instances).await?).await?,
+        safety: safety.to_string_lossy().into_owned(),
+    })
+}
+
+#[tauri::command]
+async fn backup_restore(
+    instances: tauri::State<'_, PortableStorage>,
+    name: String,
+) -> Result<RestoreResult, String> {
+    // 只接受备份目录内的文件名，避免任意路径写入。
+    if name.contains(['/', '\\']) || name.contains("..") || name.trim().is_empty() {
+        return Err("备份文件名无效。".into());
+    }
+    let source = instances.backups()?.join(name);
+    finish_restore(&instances, source).await
+}
+
+#[tauri::command]
+async fn backup_restore_file(
+    window: tauri::WebviewWindow,
+    instances: tauri::State<'_, PortableStorage>,
+) -> Result<Option<RestoreResult>, String> {
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("选择备份文件")
+            .add_filter("SQLite 数据库", &["db"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|error| format!("恢复失败：{error}"))?;
+    let Some(file) = chosen else { return Ok(None) };
+    let path = file
+        .into_path()
+        .map_err(|error| format!("无法读取备份位置：{error}"))?;
+    Ok(Some(finish_restore(&instances, path).await?))
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -78,7 +181,16 @@ pub fn run() {
                     .app_config_dir()
                     .map_err(|e| e.to_string())?
                     .join("researchos.db");
-                Ok(StoragePaths { database, legacy })
+                let backups = app
+                    .path()
+                    .app_config_dir()
+                    .map_err(|e| e.to_string())?
+                    .join("backups");
+                Ok(StoragePaths {
+                    database,
+                    legacy,
+                    backups,
+                })
             })();
             app.manage(PortableStorage::new(paths));
             Ok(())
@@ -90,6 +202,11 @@ pub fn run() {
             db_mutate_snapshot,
             db_delete_impact,
             task_action,
+            backup_auto,
+            backup_list,
+            backup_manual,
+            backup_restore,
+            backup_restore_file,
             export::export_sample_txt
         ])
         .run(tauri::generate_context!())

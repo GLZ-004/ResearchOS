@@ -1,0 +1,97 @@
+import { useEffect, useState } from 'react';
+import TaskDialog from '../tasks/TaskDialog';
+import { backupLabel, backupStatus, manualBackup, restoreBackup, restoreFromFile, sizeLabel } from '../../services/backup';
+import type { BackupFile, RestoreResult } from '../../services/backup';
+import { databasePath } from '../../services/database';
+import type { Snapshot } from '../../types';
+
+type Pending = { kind: 'file' } | { kind: 'backup'; file: BackupFile };
+
+function message(reason: unknown) { return reason instanceof Error ? reason.message : String(reason); }
+
+export default function BackupDialog({ snapshot, onRestored, onClose }: {
+  snapshot: Snapshot; onRestored: (next: Snapshot) => void; onClose: () => void;
+}) {
+  const [directory,setDirectory]=useState<string | null>(null);
+  const [database,setDatabase]=useState<string | null>(null);
+  const [backups,setBackups]=useState<BackupFile[]>([]);
+  const [pending,setPending]=useState<Pending | null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState<string | null>(null);
+  const [notice,setNotice]=useState<string | null>(null);
+
+  async function refresh() {
+    const [status,path]=await Promise.all([backupStatus(),databasePath()]);
+    setDirectory(status.directory); setBackups(status.backups); setDatabase(path);
+  }
+  useEffect(() => { refresh().catch(reason => setError(message(reason))); },[]);
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true); setError(null);
+    try { await action(); }
+    catch (reason) { setError(message(reason)); }
+    finally { setBusy(false); }
+  }
+
+  function backupNow() {
+    void run(async () => {
+      const path=await manualBackup();
+      if (path) { setNotice(`已备份到 ${path}`); await refresh(); }
+    });
+  }
+
+  function applyRestore(result: RestoreResult) {
+    onRestored(result.snapshot);
+    setPending(null);
+    setNotice(`已恢复备份；恢复前的数据库保存在 ${result.safety}`);
+  }
+
+  function confirmRestore() {
+    if (!pending) return;
+    void run(async () => {
+      if (pending.kind==='file') {
+        const result=await restoreFromFile();
+        if (result) applyRestore(result);
+      } else {
+        applyRestore(await restoreBackup(pending.file.name));
+      }
+      await refresh();
+    });
+  }
+
+  const counts=`任务 ${snapshot.tasks.length} · 项目 ${snapshot.projects.length} · 样品 ${snapshot.samples.length} · 阶段 ${snapshot.stages.length} · 参数 ${snapshot.stage_parameters.length} · 实验记录 ${snapshot.experiments.length}`;
+  return <TaskDialog title="数据备份与恢复" busy={busy} onClose={onClose}>
+    <dl className="backup-summary">
+      <div><dt>当前数据库</dt><dd>{database || '读取中…'}</dd></div>
+      <div><dt>当前内容</dt><dd>{counts}</dd></div>
+      <div><dt>自动备份</dt><dd><span className="backup-path">{directory || '读取中…'}</span><br />启动时检查，每 24 小时最多一次，保留最新 3 份。</dd></div>
+    </dl>
+    {error && <p role="alert" className="form-error">{error}</p>}
+    {notice && <p role="status" className="backup-notice">{notice}</p>}
+    {pending
+      ? <div className="backup-confirm">
+        <p>将用{pending.kind==='file'?'选中的文件':`「${backupLabel(pending.file.name)}」`}覆盖当前数据库。恢复前会自动把当前数据库另存到备份目录；恢复失败会自动回滚。</p>
+        <p className="muted">当前数据将被替换：{counts}。</p>
+        <div className="dialog-actions">
+          <button disabled={busy} onClick={() => setPending(null)}>取消</button>
+          <button className="danger-text" disabled={busy} onClick={confirmRestore}>{busy ? '恢复中…' : '确认恢复'}</button>
+        </div>
+      </div>
+      : <>
+        <div className="backup-actions">
+          <button className="primary" disabled={busy} onClick={backupNow}>备份到文件…</button>
+          <button disabled={busy} onClick={() => { setNotice(null); setPending({ kind: 'file' }); }}>从文件恢复…</button>
+        </div>
+        <h3 className="backup-section">备份目录</h3>
+        {backups.length===0
+          ? <p className="backup-empty">还没有备份。启动应用或点「备份到文件…」即可生成。</p>
+          : <ol className="backup-list">
+            {backups.map(file => <li key={file.name} className="backup-row">
+              <span className="backup-name">{backupLabel(file.name)}</span>
+              <span className="backup-size">{sizeLabel(file.bytes)}</span>
+              <button disabled={busy} aria-label={`恢复${backupLabel(file.name)}`} onClick={() => { setNotice(null); setPending({ kind: 'backup', file }); }}>恢复</button>
+            </li>)}
+          </ol>}
+      </>}
+  </TaskDialog>;
+}

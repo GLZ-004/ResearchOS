@@ -6,7 +6,7 @@ import type { Snapshot } from '../src/types';
 
 const db=vi.hoisted(()=>({loadSnapshot:vi.fn(),mutateSnapshot:vi.fn(),deleteImpact:vi.fn()}));
 vi.mock('../src/services/database',()=>db);
-const base: Snapshot={tasks:[],projects:[{id:'p',name:'材料',created_at:'',updated_at:''}],samples:[{id:'s',project_id:'p',name:'Cr-025',composition:'Mo₂NiB₂',created_at:'',updated_at:''}],stages:[],stage_parameters:[]};
+const base: Snapshot={tasks:[],projects:[{id:'p',name:'材料',created_at:'',updated_at:''}],samples:[{id:'s',project_id:'p',name:'Cr-025',composition:'Mo₂NiB₂',created_at:'',updated_at:''}],stages:[],stage_parameters:[],experiments:[]};
 async function open() {
   const user=userEvent.setup(); render(<App/>);
   await screen.findByRole('button',{name:'待办 0'});

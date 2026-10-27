@@ -3,12 +3,20 @@ use sqlx::{Acquire, Connection, QueryBuilder, Sqlite, SqliteConnection, SqlitePo
 use tauri_plugin_sql::{Migration, MigrationKind};
 
 pub fn migrations() -> Vec<Migration> {
-    vec![Migration {
-        version: 1,
-        description: "initial_core_tables",
-        sql: include_str!("../migrations/001_initial.sql"),
-        kind: MigrationKind::Up,
-    }]
+    vec![
+        Migration {
+            version: 1,
+            description: "initial_core_tables",
+            sql: include_str!("../migrations/001_initial.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 2,
+            description: "experiment_records",
+            sql: include_str!("../migrations/002_experiments.sql"),
+            kind: MigrationKind::Up,
+        },
+    ]
 }
 
 pub async fn ensure_migrated(pool: &SqlitePool) -> Result<(), sqlx::migrate::MigrateError> {
@@ -78,6 +86,17 @@ pub struct StageParameter {
     pub unit: String,
     pub sort_order: i64,
 }
+#[derive(Debug, Serialize, sqlx::FromRow, PartialEq)]
+pub struct Experiment {
+    pub id: String,
+    pub title: String,
+    pub record_date: String,
+    pub record_time: String,
+    pub category: String,
+    pub description: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
 #[derive(Debug, Default, Serialize, PartialEq)]
 pub struct Snapshot {
     pub tasks: Vec<Task>,
@@ -85,6 +104,7 @@ pub struct Snapshot {
     pub samples: Vec<Sample>,
     pub stages: Vec<Stage>,
     pub stage_parameters: Vec<StageParameter>,
+    pub experiments: Vec<Experiment>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -95,6 +115,7 @@ pub enum Entity {
     Sample,
     Stage,
     StageParameter,
+    Experiment,
 }
 impl Entity {
     fn table(self) -> &'static str {
@@ -104,6 +125,7 @@ impl Entity {
             Self::Sample => "samples",
             Self::Stage => "stages",
             Self::StageParameter => "stage_parameters",
+            Self::Experiment => "experiments",
         }
     }
 }
@@ -160,6 +182,15 @@ pub enum WriteRecord {
         unit: String,
         #[serde(default)]
         sort_order: i64,
+    },
+    Experiment {
+        title: String,
+        record_date: String,
+        record_time: String,
+        #[serde(default)]
+        category: String,
+        #[serde(default)]
+        description: String,
     },
 }
 #[derive(Debug, Deserialize)]
@@ -268,6 +299,22 @@ impl WriteRecord {
                     ("sort_order", Integer(sort_order)),
                 ],
             ),
+            Self::Experiment {
+                title,
+                record_date,
+                record_time,
+                category,
+                description,
+            } => (
+                Entity::Experiment,
+                vec![
+                    ("title", name(title)?),
+                    ("record_date", Text(record_date)),
+                    ("record_time", Text(record_time)),
+                    ("category", Text(category)),
+                    ("description", Text(description)),
+                ],
+            ),
         })
     }
 }
@@ -332,6 +379,12 @@ async fn read_snapshot(connection: &mut SqliteConnection) -> Result<Snapshot, St
             .map_err(|e| e.to_string())?,
         stage_parameters: sqlx::query_as(
             "SELECT * FROM stage_parameters ORDER BY stage_id,sort_order,id",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|e| e.to_string())?,
+        experiments: sqlx::query_as(
+            "SELECT * FROM experiments ORDER BY record_date DESC,record_time,created_at,id",
         )
         .fetch_all(&mut *connection)
         .await

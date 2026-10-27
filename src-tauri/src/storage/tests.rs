@@ -7,6 +7,7 @@ fn paths(root: &Path) -> StoragePaths {
     StoragePaths {
         database: root.join("程序目录/researchos.db"),
         legacy: root.join("旧数据/researchos.db"),
+        backups: root.join("备份目录"),
     }
 }
 fn storage(root: &Path) -> PortableStorage {
@@ -161,6 +162,7 @@ fn clean_start_is_empty_concurrent_initialization_is_shared_and_move_keeps_data(
         let moved = PortableStorage::new(Ok(StoragePaths {
             database: folder.join("researchos.db"),
             legacy: p.legacy,
+            backups: p.backups,
         }));
         let pool = moved.pool().await.unwrap();
         assert_eq!(database::snapshot(&pool).await.unwrap(), expected);
@@ -180,6 +182,7 @@ fn invalid_existing_database_and_unwritable_folder_do_not_fall_back_to_old_locat
         let unavailable = PortableStorage::new(Ok(StoragePaths {
             database: root.path().join("missing/researchos.db"),
             legacy: p.legacy,
+            backups: p.backups,
         }));
         assert!(unavailable.pool().await.is_err());
         assert!(!root.path().join("missing").exists());
@@ -274,5 +277,281 @@ fn candidate_handles_are_closed_before_publish_or_cleanup() {
             );
             old.close().await;
         }
+    });
+}
+
+async fn read_snapshot(path: &Path) -> database::Snapshot {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(false),
+        )
+        .await
+        .unwrap();
+    let snapshot = database::snapshot(&pool).await.unwrap();
+    pool.close().await;
+    snapshot
+}
+
+fn auto_files(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("researchos-auto-"))
+        .collect();
+    names.sort();
+    names
+}
+
+fn task_record(title: &str) -> Mutation {
+    serde_json::from_value(json!({
+        "operation":"create",
+        "record":{"entity":"task","title":title,"description":"备份测试","status":"todo","sort_order":0}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn auto_backup_writes_valid_snapshot_and_skips_within_a_day() {
+    tauri::async_runtime::block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        std::fs::create_dir_all(p.database.parent().unwrap()).unwrap();
+        let state = storage(root.path());
+        let pool = state.pool().await.unwrap();
+        database::mutate(&pool, vec![task_record("自动备份内容")])
+            .await
+            .unwrap();
+        let expected = database::snapshot(&pool).await.unwrap();
+        pool.close().await;
+
+        let backup = state
+            .auto_backup()
+            .await
+            .unwrap()
+            .expect("首次启动应生成自动备份");
+        assert!(backup.starts_with(&p.backups), "自动备份写在独立目录");
+        assert_eq!(auto_files(&p.backups).len(), 1);
+        assert_eq!(read_snapshot(&backup).await, expected);
+
+        // 距上次不足 24 小时：不再生成，也不额外清理。
+        assert_eq!(state.auto_backup().await.unwrap(), None);
+        assert_eq!(auto_files(&p.backups).len(), 1);
+    });
+}
+
+#[test]
+fn prune_keeps_newest_three_auto_backups_and_never_safety_copies() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("备份目录");
+    std::fs::create_dir_all(&folder).unwrap();
+    for stamp in [
+        "20250101-080000",
+        "20250102-080000",
+        "20250103-080000",
+        "20250104-080000",
+        "20250105-080000",
+    ] {
+        std::fs::write(folder.join(format!("researchos-auto-{stamp}.db")), b"x").unwrap();
+    }
+    let safety = folder.join("researchos-before-restore-20240101-080000.db");
+    std::fs::write(&safety, b"y").unwrap();
+    prune_auto(&folder, 3);
+    assert_eq!(
+        auto_files(&folder),
+        vec![
+            "researchos-auto-20250103-080000.db",
+            "researchos-auto-20250104-080000.db",
+            "researchos-auto-20250105-080000.db",
+        ]
+    );
+    assert!(safety.exists(), "恢复前备份不参与自动清理");
+}
+
+#[test]
+fn manual_backup_replaces_existing_file_and_creates_missing_folder() {
+    tauri::async_runtime::block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        std::fs::create_dir_all(p.database.parent().unwrap()).unwrap();
+        let state = storage(root.path());
+        let pool = state.pool().await.unwrap();
+        database::mutate(&pool, vec![task_record("手动备份内容")])
+            .await
+            .unwrap();
+        let expected = database::snapshot(&pool).await.unwrap();
+        let target = root.path().join("用户选择的文件夹/researchos-backup.db");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"old content must be replaced").unwrap();
+        state.backup_to(&target).await.unwrap();
+        assert_eq!(read_snapshot(&target).await, expected);
+        let leftovers = std::fs::read_dir(target.parent().unwrap()).unwrap().count();
+        assert_eq!(leftovers, 1, "不留下临时文件");
+        pool.close().await;
+    });
+}
+
+#[test]
+fn restoring_the_safety_copy_brings_the_previous_records_back() {
+    tauri::async_runtime::block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        std::fs::create_dir_all(p.database.parent().unwrap()).unwrap();
+        let state = storage(root.path());
+        let pool = state.pool().await.unwrap();
+        // 空库先做一份自动备份，等价于应用首次启动时的行为。
+        let empty = state.auto_backup().await.unwrap().expect("自动备份");
+        database::mutate(&pool, vec![task_record("备份前两条之一")])
+            .await
+            .unwrap();
+        database::mutate(&pool, vec![task_record("备份前两条之二")])
+            .await
+            .unwrap();
+        assert_eq!(database::snapshot(&pool).await.unwrap().tasks.len(), 2);
+        pool.close().await;
+
+        let safety = state.restore_from(&empty).await.unwrap();
+        assert_eq!(
+            database::snapshot(&state.pool().await.unwrap())
+                .await
+                .unwrap()
+                .tasks
+                .len(),
+            0,
+            "恢复空备份后应为空"
+        );
+        assert_eq!(
+            read_snapshot(&safety).await.tasks.len(),
+            2,
+            "安全副本含恢复前的两条"
+        );
+
+        state.restore_from(&safety).await.unwrap();
+        assert_eq!(
+            database::snapshot(&state.pool().await.unwrap())
+                .await
+                .unwrap()
+                .tasks
+                .len(),
+            2,
+            "从安全副本恢复应拿回两条记录"
+        );
+    });
+}
+
+#[test]
+fn restore_uses_backup_and_keeps_safety_copy() {
+    tauri::async_runtime::block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        std::fs::create_dir_all(p.database.parent().unwrap()).unwrap();
+        let state = storage(root.path());
+        let pool = state.pool().await.unwrap();
+        database::mutate(&pool, vec![task_record("备份时的任务")])
+            .await
+            .unwrap();
+        let expected = database::snapshot(&pool).await.unwrap();
+        let backup = root.path().join("外部备份/researchos-backup.db");
+        std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        state.backup_to(&backup).await.unwrap();
+        database::mutate(&pool, vec![task_record("备份之后新增")])
+            .await
+            .unwrap();
+        assert_eq!(database::snapshot(&pool).await.unwrap().tasks.len(), 2);
+        pool.close().await;
+
+        let safety = state.restore_from(&backup).await.unwrap();
+        assert!(safety.starts_with(&p.backups), "恢复前备份放在备份目录");
+        assert_eq!(
+            database::snapshot(&state.pool().await.unwrap())
+                .await
+                .unwrap(),
+            expected,
+            "恢复后与备份内容完全一致"
+        );
+        assert_eq!(
+            read_snapshot(&safety).await.tasks.len(),
+            2,
+            "安全副本保留恢复前的两条"
+        );
+        let leftovers = std::fs::read_dir(p.database.parent().unwrap())
+            .unwrap()
+            .filter(|entry| {
+                let name = entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned();
+                name.starts_with('.')
+            })
+            .count();
+        assert_eq!(leftovers, 0, "不留下暂存文件");
+    });
+}
+
+#[test]
+fn restore_rejects_live_corrupt_and_newer_files_without_losing_data() {
+    tauri::async_runtime::block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        std::fs::create_dir_all(p.database.parent().unwrap()).unwrap();
+        let state = storage(root.path());
+        let pool = state.pool().await.unwrap();
+        database::mutate(&pool, vec![task_record("必须保留")])
+            .await
+            .unwrap();
+        let expected = database::snapshot(&pool).await.unwrap();
+        let live = p.database.clone();
+        assert!(state
+            .restore_from(&live)
+            .await
+            .unwrap_err()
+            .contains("正在使用"));
+
+        let corrupt = root.path().join("损坏备份.db");
+        std::fs::write(&corrupt, b"not a sqlite database").unwrap();
+        assert!(state
+            .restore_from(&corrupt)
+            .await
+            .unwrap_err()
+            .contains("校验失败"));
+        assert!(state
+            .restore_from(&root.path().join("不存在.db"))
+            .await
+            .unwrap_err()
+            .contains("不存在"));
+
+        // 来自更新版本的备份必须被拒绝，不能被降级覆盖。
+        let future = root.path().join("更新版本.db");
+        state.backup_to(&future).await.unwrap();
+        let future_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(&future))
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO _sqlx_migrations (version,description,success,checksum,execution_time) \
+             VALUES (99,'future',1,X'00',0)",
+        )
+        .execute(&future_pool)
+        .await
+        .unwrap();
+        future_pool.close().await;
+        assert!(state
+            .restore_from(&future)
+            .await
+            .unwrap_err()
+            .contains("校验失败"));
+
+        assert_eq!(
+            database::snapshot(&state.pool().await.unwrap())
+                .await
+                .unwrap(),
+            expected,
+            "失败的恢复不能改动当前数据"
+        );
     });
 }

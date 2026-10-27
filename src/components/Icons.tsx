@@ -9,3 +9,7 @@ export function StatusIcon({ status }: { status: 'doing' | 'todo' | 'done' }) {
     {status === 'done' && <path d="m5.7 9 2.1 2.1 4.5-4.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />}
   </svg>;
 }
+
+export function MoreIcon() {
+  return <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1.2" /><circle cx="8" cy="8" r="1.2" /><circle cx="13" cy="8" r="1.2" /></svg>;
+}

@@ -14,6 +14,11 @@ export async function loadSnapshot(): Promise<Snapshot> {
   return invoke<Snapshot>('db_snapshot');
 }
 
+/** 当前数据库的完整路径，用于备份对话框展示。 */
+export async function databasePath(): Promise<string> {
+  return openDatabase();
+}
+
 /** 每个批次由 Rust 在同一连接的事务中提交；失败不会留下部分写入。 */
 export async function mutate(changes: Mutation[]): Promise<string[]> {
   await openDatabase();
