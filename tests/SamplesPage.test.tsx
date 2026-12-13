@@ -20,7 +20,7 @@ async function select(user: ReturnType<typeof userEvent.setup>) {
 // jsdom has no native DragEvent; supply pointer coordinates explicitly for insertion tests.
 function dragAt(type:'dragover'|'drop',target:HTMLElement,dataTransfer:object,clientY:number) {
   const event=new Event(type,{bubbles:true,cancelable:true});
-  Object.defineProperties(event,{clientY:{value:clientY},dataTransfer:{value:dataTransfer}});
+  Object.defineProperties(event,{clientX:{value:clientY},clientY:{value:clientY},dataTransfer:{value:dataTransfer}});
   fireEvent(target,event);
 }
 describe('样品写操作',()=>{
@@ -28,6 +28,105 @@ describe('样品写操作',()=>{
     vi.resetAllMocks(); db.loadSnapshot.mockResolvedValue(structuredClone(base));
     db.mutateSnapshot.mockResolvedValue(structuredClone(base));
     db.deleteImpact.mockResolvedValue({samples:1,stages:2,stage_parameters:3});
+  });
+  it('成分原位编辑，取消不残留输入框，快捷保存失败保留草稿并可撤销',async()=>{
+    const user=await open();await select(user);
+    const composition=()=>screen.getByRole('button',{name:/编辑成分/});
+    await user.click(composition());
+    expect(document.querySelector('dialog')).toBeNull();
+    expect(screen.getByRole('button',{name:'任务'})).toBeDisabled();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('textbox',{name:'成分'})).toBeNull();
+    expect(screen.getByRole('button',{name:'任务'})).toBeEnabled();
+    await user.click(composition());
+    const text=screen.getByRole('textbox',{name:'成分'});
+    db.mutateSnapshot.mockRejectedValueOnce(new Error('磁盘不可写')).mockResolvedValueOnce({...base,samples:[{...base.samples[0],composition:'新成分'}]});
+    await user.clear(text);await user.type(text,'新成分{Control>}s{/Control}');
+    expect(await screen.findByRole('alert')).toHaveTextContent('磁盘不可写');
+    expect(text).toHaveValue('新成分');
+    await user.click(screen.getByRole('button',{name:'保存修改'}));
+    await user.click(await screen.findByRole('button',{name:'撤销'}));
+    await screen.findByText('已撤销更改');
+    expect(db.mutateSnapshot.mock.calls[2][0][0].record.composition).toEqual(base.samples[0].composition);
+    expect(composition()).toHaveTextContent(base.samples[0].composition);
+  });
+  it('项目 F2 直接在树中改名，编辑期间不会因搜索或折叠侧栏丢失草稿',async()=>{
+    const user=await open();await select(user);
+    screen.getByRole('button',{name:'材料'}).focus();await user.keyboard('{F2}');
+    const input=screen.getByLabelText('项目名称');
+    expect(input.closest('.project')).toBeTruthy();
+    expect(screen.getByRole('searchbox')).toBeDisabled();
+    expect(screen.getByRole('button',{name:'收起侧栏'})).toBeDisabled();
+    await user.clear(input);await user.type(input,'改名{Enter}');
+    expect(db.mutateSnapshot).toHaveBeenCalledWith([{operation:'update',id:'p',record:{entity:'project',name:'改名'}}]);
+  });
+  it('按样品 ID 排序，同名不混淆，撤销时回到原位，失败保留顺序和当前选择',async()=>{
+    const [a,b,c]=['a','b','c'].map(id=>({...base.samples[0],id,name:id==='b'?'选中':'同名'}));
+    const start={...base,samples:[a,b,c]};
+    db.loadSnapshot.mockResolvedValue(start);
+    db.mutateSnapshot.mockResolvedValueOnce({...base,samples:[a,c,b]}).mockResolvedValueOnce(start).mockRejectedValueOnce(new Error('磁盘空间不足'));
+    const user=await open();
+    await user.click(screen.getByRole('button',{name:'材料'}));
+    const selected=screen.getByRole('button',{name:'选中'});
+    await user.click(selected);
+    const ids=()=>Array.from(document.querySelectorAll<HTMLElement>('[data-sample-id]'),node=>node.dataset.sampleId);
+    await user.keyboard('{Alt>}{ArrowDown}{/Alt}');
+    await screen.findByRole('button',{name:'撤销'});
+    expect(ids()).toEqual(['a','c','b']);
+    expect(selected).toHaveAttribute('aria-current','true');
+    const move={operation:'place_sample',sample_id:'b',from_project_id:'p',project_id:'p',before_id:null};
+    expect(db.mutateSnapshot.mock.calls[0][0]).toEqual([move]);
+    await user.click(screen.getByRole('button',{name:'撤销'}));
+    await screen.findByText('已恢复样品位置');
+    expect(db.mutateSnapshot.mock.calls[1][0]).toEqual([{...move,before_id:'c'}]);
+    expect(ids()).toEqual(['a','b','c']);
+    await user.click(screen.getByRole('button',{name:'样品操作：选中'}));
+    await user.click(screen.getByRole('menuitem',{name:'上移样品'}));
+    expect(await screen.findByRole('alert')).toHaveTextContent('磁盘空间不足');
+    expect(ids()).toEqual(['a','b','c']);
+    expect(selected).toHaveAttribute('aria-current','true');
+  });
+  it('拖动可跨项目，取消、自身落点及外部拖入不会写库',async()=>{
+    const sample=base.samples[0];
+    const start={...base,projects:[...base.projects,{...base.projects[0],id:'q',name:'第二个项目'}]};
+    db.loadSnapshot.mockResolvedValue(start);
+    db.mutateSnapshot.mockResolvedValue({...start,samples:[{...sample,project_id:'q'}]});
+    const user=await open();await select(user);
+    const row=screen.getByRole('button',{name:sample.name});
+    const target=screen.getByRole('button',{name:'第二个项目'});
+    const transfer={setData:vi.fn(),effectAllowed:'',dropEffect:''};
+    fireEvent.drop(target,{dataTransfer:transfer});
+    fireEvent.dragStart(row,{dataTransfer:transfer});
+    fireEvent.drop(row,{dataTransfer:transfer});
+    fireEvent.dragStart(row,{dataTransfer:transfer});
+    fireEvent.dragEnd(row,{dataTransfer:transfer});
+    fireEvent.drop(target,{dataTransfer:transfer});
+    expect(db.mutateSnapshot).not.toHaveBeenCalled();
+    fireEvent.dragStart(row,{dataTransfer:transfer});
+    fireEvent.dragOver(target,{dataTransfer:transfer});
+    expect(target.parentElement).toHaveAttribute('data-drop','append');
+    fireEvent.drop(target,{dataTransfer:transfer});
+    await screen.findByRole('button',{name:'撤销'});
+    expect(target).toHaveAttribute('aria-expanded','true');
+    expect(db.mutateSnapshot.mock.calls[0][0]).toEqual([{operation:'place_sample',sample_id:'s',from_project_id:'p',project_id:'q',before_id:null}]);
+  });
+  it('搜索成分自动展开，切换阶段视图和侧栏保留所选阶段',async()=>{
+    db.loadSnapshot.mockResolvedValue({...base,stages:[{id:'a',sample_id:'s',title:'观察',stage_date:null,description:'参数说明',sort_order:1}]});
+    const user=await open();
+    const search=screen.getByRole('searchbox');
+    await user.type(search,'notfound');
+    expect(screen.getByText('未找到匹配项')).toBeVisible();
+    await user.clear(search);
+    await user.type(search,'mo₂');
+    await user.click(screen.getByRole('button',{name:'Cr-025'}));
+    await user.click(screen.getByText('观察'));
+    await user.click(screen.getByRole('button',{name:'列表'}));
+    await user.click(screen.getByRole('button',{name:'收起侧栏'}));
+    expect(screen.getByRole('region',{name:'实验阶段列表'})).toBeVisible();
+    expect(screen.getByText('参数说明')).toBeVisible();
+    await user.click(screen.getByRole('button',{name:'展开侧栏'}));
+    expect(screen.getByRole('searchbox')).toHaveValue('mo₂');
+    expect(db.mutateSnapshot).not.toHaveBeenCalled();
   });
   it('拖动同名阶段跨行上移，保存期间不提前改序且禁用重复提交，成功后保留展开内容并可重新读取顺序',async()=>{
     const stages=['a','b','c'].map((id,index)=>({id,sample_id:'s',title:'SPS',stage_date:null,description:`记录 ${id}`,sort_order:index,created_at:'',updated_at:''}));
@@ -44,8 +143,7 @@ describe('样品写操作',()=>{
     dragAt('drop',card('a'),transfer,-10);
     expect(db.mutateSnapshot).toHaveBeenCalledTimes(1);
     const changes=db.mutateSnapshot.mock.calls[0][0];
-    expect(changes.map((change:{id:string})=>change.id)).toEqual(['c','a','b']);
-    expect(changes.every((change:{record:{entity:string}})=>change.record.entity==='stage')).toBe(true);
+    expect(changes).toEqual([{operation:'place_stage',sample_id:'s',id:'c',position:{kind:'edge',parent_id:null,child_id:'a'}}]);
     expect(ids()).toEqual(['a','b','c']);
     expect(screen.getByRole('button',{name:'任务'})).toBeDisabled();
     expect(screen.getByRole('button',{name:'拖动阶段：SPS（3）'})).toBeDisabled();
@@ -54,12 +152,14 @@ describe('样品写操作',()=>{
     const saved={...initial,stages:stages.map(stage=>({...stage,sort_order:stage.id==='c'?0:stage.sort_order+1}))};
     resolve(saved);
     await waitFor(()=>expect(ids()).toEqual(['c','a','b']));
-    expect(card('c').querySelector('details')).toHaveAttribute('open');
-    expect(within(card('c')).getByText('记录 c')).toBeVisible();
+    expect(card('c').querySelector('.stage-select')).toHaveAttribute('aria-pressed','true');
+    expect(within(screen.getByRole('region',{name:'阶段详情'})).getByText('记录 c')).toBeVisible();
     await user.click(screen.getByRole('button',{name:'样品操作：Cr-025'}));
     await user.keyboard('{Escape}');
     await user.click(screen.getByRole('button',{name:'任务'}));
-    await user.click(screen.getByRole('button',{name:'样品'}));await select(user);
+    await user.click(screen.getByRole('button',{name:'样品'}));
+    expect(screen.getByRole('button',{name:'Cr-025'})).toHaveAttribute('aria-current','true');
+    expect(screen.getByText('记录 c')).toBeVisible();
     expect(ids()).toEqual(['c','a','b']);
   });
   it('拖动下移失败保持原顺序，取消拖动和外部投放不写入，可重新拖动重试',async()=>{
@@ -84,16 +184,89 @@ describe('样品写操作',()=>{
     await screen.findByRole('button',{name:'拖动阶段：阶段 a（3）'});
     expect(db.mutateSnapshot.mock.calls[1][0]).toEqual(db.mutateSnapshot.mock.calls[0][0]);
   });
-  it('收起阶段展示自由记录摘要，展开后显示原文与全部自定义参数',async()=>{
+  it('点击参数值直接定位到该项，切换导图和列表不丢失草稿',async()=>{
+    const stage={id:'st',sample_id:'s',title:'检查',stage_date:null,description:'描述',sort_order:0,created_at:'',updated_at:''};
+    db.loadSnapshot.mockResolvedValue({...base,stages:[stage],stage_parameters:[{id:'pa',stage_id:'st',name:'参数',value:'原值',unit:'',sort_order:0}]});
+    const user=await open();await select(user);
+    const toolbar=screen.getByRole('button',{name:'+ 添加阶段'});
+    await user.click(screen.getByRole('button',{name:'查看阶段：检查（1）'}));
+    expect(screen.getByRole('button',{name:'+ 添加阶段'})).toBe(toolbar);
+    await user.click(screen.getByRole('button',{name:'原值'}));
+    const value=screen.getByLabelText('参数值 1');
+    expect(value).toHaveFocus();
+    expect(document.querySelector('dialog')).toBeNull();
+    await user.clear(value);await user.type(value,'新值');
+    await user.click(screen.getByRole('button',{name:'列表'}));
+    expect(value).toHaveValue('新值');
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('button',{name:'原值'})).toBeVisible();
+    expect(db.mutateSnapshot).not.toHaveBeenCalled();
+  });
+  it('查看详情与从节点菜单添加或修改阶段',async()=>{
     db.loadSnapshot.mockResolvedValue({...base,stages:[{id:'st',sample_id:'s',title:'球磨',stage_date:null,description:'正转15min，反转15min\n按实际情况调整',sort_order:0,created_at:'',updated_at:''}],stage_parameters:[{id:'pa',stage_id:'st',name:'任意条件',value:'未测 / 自由填写',unit:'',sort_order:0}]});
     const user=await open();await select(user);
     expect(screen.getByRole('heading',{name:'实验阶段 · 1'})).toBeInTheDocument();
-    const preview=screen.getByText('正转15min，反转15min · 按实际情况调整');
-    expect(preview).toBeVisible();
+    expect(screen.queryByText('正转15min，反转15min · 按实际情况调整')).not.toBeInTheDocument();
     await user.click(screen.getByText('球磨'));
-    expect(preview).not.toBeVisible();
     expect(screen.getByText('未测 / 自由填写')).toBeVisible();
+    expect(screen.queryByRole('button',{name:'保存修改'})).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('button',{name:'修改'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'从 球磨 添加阶段'})).toBeNull();
+    await user.click(screen.getByRole('button',{name:'阶段操作：球磨（1）'}));
+    expect(screen.getAllByRole('menuitem').map(item=>item.textContent)).toEqual(['添加阶段','修改阶段','复制阶段','移动阶段','删除阶段']);
+    await user.click(screen.getByRole('menuitem',{name:'修改阶段'}));
+    expect(within(screen.getByRole('dialog',{name:'修改阶段'})).getByRole('textbox',{name:'参数值 1'})).toHaveValue('未测 / 自由填写');
     expect(db.mutateSnapshot).not.toHaveBeenCalled();
+  });
+  it('可以从任一节点创建命名分支',async()=>{
+    db.loadSnapshot.mockResolvedValue({...base,stages:[{id:'st',sample_id:'s',title:'SPS',stage_date:null,description:'',sort_order:0,created_at:'',updated_at:''}]});
+    const user=await open();await select(user);
+    await user.click(screen.getByRole('button',{name:'阶段操作：SPS（1）'}));
+    await user.click(screen.getByRole('menuitem',{name:'添加阶段'}));
+    await user.type(screen.getByRole('textbox',{name:'分支名称（可选）'}),'物相分析');
+    await user.type(screen.getByRole('textbox',{name:'阶段名称'}),'XRD');
+    await user.click(screen.getByRole('button',{name:'创建阶段'}));
+    expect(db.mutateSnapshot.mock.calls[0][0][0].record).toMatchObject({branch_name:'物相分析',title:'XRD'});
+    expect(db.mutateSnapshot.mock.calls[0][0][1]).toMatchObject({operation:'place_stage',position:{kind:'edge',parent_id:'st',child_id:null}});
+  });
+  it('在分叉阶段后插入时必须选路线，只插入所选连线',async()=>{
+    const rows=[['a',null],['b','a'],['c','a']].map(([id,parent],i)=>({id:id!,title:id!,sample_id:'s',parent_stage_id:parent,sort_order:i,stage_date:null,description:'',created_at:'',updated_at:''}));
+    db.loadSnapshot.mockResolvedValue({...base,stages:rows});
+    const user=await open();await select(user);
+    await user.click(screen.getByRole('button',{name:'阶段操作：a（1）'}));
+    await user.click(screen.getByRole('menuitem',{name:'添加阶段'}));
+    await user.type(screen.getByRole('textbox',{name:'阶段名称'}),'新步骤');
+    expect(screen.getByRole('button',{name:'创建阶段'})).toBeDisabled();
+    await user.selectOptions(screen.getByRole('combobox',{name:'后续路线'}),'c');
+    await user.click(screen.getByRole('button',{name:'创建阶段'}));
+    expect(db.mutateSnapshot.mock.calls[0][0]).toEqual([
+      expect.objectContaining({operation:'create',record:expect.objectContaining({title:'新步骤'})}),
+      expect.objectContaining({operation:'place_stage',position:{kind:'edge',parent_id:'a',child_id:'c'}}),
+    ]);
+  });
+  it('在同一样品复制有后续阶段的节点，可以选择另一条路线的具体位置',async()=>{
+    const rows=[['a',null],['b','a'],['c','a'],['d','b']].map(([id,parent],i)=>({id:id!,title:id!,sample_id:'s',parent_stage_id:parent,sort_order:i,stage_date:null,description:'',created_at:'',updated_at:''}));
+    db.loadSnapshot.mockResolvedValue({...base,stages:rows});
+    const user=await open();await select(user);
+    await user.click(screen.getByRole('button',{name:'阶段操作：b（2）'}));
+    await user.click(screen.getByRole('menuitem',{name:'复制阶段'}));
+    await user.selectOptions(screen.getByRole('combobox',{name:'参照阶段'}),'c');
+    await user.selectOptions(screen.getByRole('combobox',{name:'位置'}),'before');
+    await user.click(screen.getByRole('button',{name:'确认复制'}));
+    const changes=db.mutateSnapshot.mock.calls[0][0];
+    expect(changes).toHaveLength(2);
+    expect(changes[0]).toMatchObject({operation:'create',record:{title:'b'}});
+    expect(changes[1]).toEqual({operation:'place_stage',sample_id:'s',id:changes[0].id,position:{kind:'edge',parent_id:'a',child_id:'c'}});
+  });
+  it.each(['移动','复制'])('可以从样品菜单%s到另一项目',async verb=>{
+    db.loadSnapshot.mockResolvedValue({...base,projects:[...base.projects,{...base.projects[0],id:'p2',name:'新材料'}]});
+    const user=await open();await select(user);
+    await user.click(screen.getByRole('button',{name:'样品操作：Cr-025'}));
+    await user.click(screen.getByRole('menuitem',{name:verb+'到项目'}));
+    await user.selectOptions(screen.getByRole('combobox',{name:'目标项目'}),'p2');
+    await user.click(screen.getByRole('button',{name:'确认'+verb}));
+    expect(db.mutateSnapshot.mock.calls[0][0][0]).toMatchObject({operation:verb==='移动'?'move_sample':'copy_sample',sample_id:'s',project_id:'p2'});
   });
   it('复制阶段可选择其他项目样品，取消不写入，失败保留目标并复用副本ID，成功打开目标副本',async()=>{
     const source={id:'st',sample_id:'s',title:'SPS',stage_date:'2024-02-29',description:'保持原记录',sort_order:0,created_at:'',updated_at:''};
@@ -212,12 +385,12 @@ describe('样品写操作',()=>{
     db.loadSnapshot.mockResolvedValue({...base,stages:[stage],stage_parameters:parameters});
     const user=await open(); await select(user);
     await user.click(screen.getByRole('button',{name:'阶段操作：SPS（1）'}));
-    await user.click(screen.getByRole('menuitem',{name:'编辑阶段'}));
+    await user.click(screen.getByRole('menuitem',{name:'修改阶段'}));
     await user.click(screen.getByRole('button',{name:'移除参数 1'}));
     await user.click(screen.getByRole('button',{name:'取消'}));
     expect(db.mutateSnapshot).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button',{name:'阶段操作：SPS（1）'}));
-    await user.click(screen.getByRole('menuitem',{name:'编辑阶段'}));
+    await user.click(screen.getByRole('menuitem',{name:'修改阶段'}));
     expect(screen.getByRole('textbox',{name:'参数名称 1'})).toHaveValue('温度');
     await user.click(screen.getByRole('button',{name:'移除参数 1'}));
     await user.clear(screen.getByRole('textbox',{name:'参数值 1'}));
@@ -246,4 +419,3 @@ describe('样品写操作',()=>{
     expect(db.mutateSnapshot).not.toHaveBeenCalled();
   });
 });
-

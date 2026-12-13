@@ -88,6 +88,234 @@ fn sample_batch_snapshot_is_atomic_and_survives_reopen() {
 }
 
 #[test]
+fn sample_tree_upgrade_transfer_and_reopen() {
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tree.db");
+        let pool = open(&path).await;
+        sqlx::raw_sql(include_str!("../migrations/001_initial.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/002_experiments.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql("INSERT INTO projects(id,name) VALUES ('p','来源'),('q','目标');
+            INSERT INTO samples(id,project_id,name,composition) VALUES ('s','p','样品','Mo2NiB2'),('other','q','样品','');
+            INSERT INTO stages(id,sample_id,title,sort_order) VALUES ('x','s','XRD',3),('sps','s','SPS',1),('density','s','密度',2),('o','other','外部阶段',0);
+            INSERT INTO stage_parameters(id,stage_id,name,value,unit) VALUES ('param','x','步宽','0.02','°');")
+            .execute(&pool).await.unwrap();
+        sqlx::raw_sql(include_str!("../migrations/003_stage_tree.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/004_sample_order.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let before = snapshot(&pool).await.unwrap();
+        let link = |data: &Snapshot, id: &str| {
+            data.stages
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap()
+                .parent_stage_id
+                .clone()
+        };
+        assert_eq!(link(&before, "x").as_deref(), Some("density"));
+        assert_eq!(link(&before, "density").as_deref(), Some("sps"));
+        assert_eq!(link(&before, "sps"), None);
+        assert_eq!(link(&before, "o"), None);
+
+        let edge = |parent: &str| {
+            json!({"entity":"stage","sample_id":"s","title":"XRD","sort_order":3,
+            "stage_date":"2026-11-20","description":"测试记录","parent_stage_id":parent,"branch_name":"物相分析"})
+        };
+        for invalid in ["o", "x"] {
+            assert!(mutate(&pool, vec![update("x", edge(invalid))])
+                .await
+                .is_err());
+        }
+        assert!(mutate(&pool, vec![update("sps", edge("x"))]).await.is_err());
+        assert_eq!(snapshot(&pool).await.unwrap(), before);
+        mutate(&pool, vec![update("x", edge("sps"))]).await.unwrap();
+        let mut legacy_update = edge("sps");
+        let fields = legacy_update.as_object_mut().unwrap();
+        fields.remove("parent_stage_id");
+        fields.remove("branch_name");
+        mutate(&pool, vec![update("x", legacy_update)])
+            .await
+            .unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let copied = mutate_snapshot(
+            &pool,
+            vec![change(
+                json!({"operation":"copy_sample","id":id,"sample_id":"s","project_id":"q"}),
+            )],
+        )
+        .await
+        .unwrap();
+        let copied_stages: Vec<_> = copied.stages.iter().filter(|s| s.sample_id == id).collect();
+        assert_eq!(copied_stages.len(), 3);
+        let fork = copied_stages.iter().find(|s| s.title == "SPS").unwrap();
+        assert_eq!(
+            copied_stages
+                .iter()
+                .filter(|s| s.parent_stage_id.as_ref() == Some(&fork.id))
+                .count(),
+            2
+        );
+        let x = copied_stages.iter().find(|s| s.title == "XRD").unwrap();
+        assert_eq!(
+            (
+                &x.branch_name[..],
+                x.stage_date.as_deref(),
+                &x.description[..]
+            ),
+            ("物相分析", Some("2026-11-20"), "测试记录")
+        );
+        let param = copied
+            .stage_parameters
+            .iter()
+            .find(|p| p.stage_id == x.id)
+            .unwrap();
+        assert_ne!(param.id, "param");
+        assert_eq!(
+            (&param.name[..], &param.value[..], &param.unit[..]),
+            ("步宽", "0.02", "°")
+        );
+        assert!(mutate(
+            &pool,
+            vec![change(
+                json!({"operation":"move_sample","sample_id":"s","project_id":"missing"})
+            )]
+        )
+        .await
+        .is_err());
+        let moved = mutate_snapshot(
+            &pool,
+            vec![change(
+                json!({"operation":"move_sample","sample_id":"s","project_id":"q"}),
+            )],
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved.stages, copied.stages);
+        assert_eq!(moved.stage_parameters, copied.stage_parameters);
+        assert_eq!(
+            moved
+                .samples
+                .iter()
+                .find(|s| s.id == "s")
+                .unwrap()
+                .project_id,
+            "q"
+        );
+        pool.close().await;
+        let pool = open(&path).await;
+        assert_eq!(snapshot(&pool).await.unwrap(), moved);
+        let pruned = mutate_snapshot(&pool, vec![delete("stage", "sps", true)])
+            .await
+            .unwrap();
+        assert_eq!(link(&pruned, "x"), None);
+        assert_eq!(link(&pruned, &x.id).as_ref(), Some(&fork.id));
+        mutate(&pool, vec![delete("project", "q", true)])
+            .await
+            .unwrap();
+        assert!(snapshot(&pool).await.unwrap().stages.is_empty());
+        pool.close().await;
+    });
+}
+
+#[test]
+fn stage_placement_splices_one_stage_and_checks_the_selected_edge_atomically() {
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("placement.db");
+        let pool = open(&path).await;
+        migrate(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO projects(id,name) VALUES ('p','project');
+            INSERT INTO samples(id,name,project_id) VALUES ('s','sample','p'),('other','other','p');
+            INSERT INTO stages(id,sample_id,title,parent_stage_id,branch_name,sort_order) VALUES
+            ('a','s','A',NULL,'',0),('b','s','B','a','',1),('c','s','C','b','C route',2),
+            ('d','s','D','b','D route',3),('e','s','E','c','',4),('x','other','X',NULL,'',0);
+            INSERT INTO stage_parameters(id,stage_id,name,value) VALUES ('pa','b','setting','10');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let place = |id: &str, position: serde_json::Value| {
+            change(json!({"operation":"place_stage","id":id,"sample_id":"s","position":position}))
+        };
+        let edge = |parent: Option<&str>, child: Option<&str>| json!({"kind":"edge","parent_id":parent,"child_id":child});
+        let parents = |data: &Snapshot| {
+            data.stages
+                .iter()
+                .filter(|s| s.sample_id == "s")
+                .map(|s| (s.id.clone(), s.parent_stage_id.clone()))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        // Move the fork between its former descendant and that descendant's child.
+        let moved = mutate_snapshot(&pool, vec![place("b", edge(Some("c"), Some("e")))])
+            .await
+            .unwrap();
+        let links = parents(&moved);
+        assert_eq!(links["b"].as_deref(), Some("c"));
+        assert_eq!(links["c"].as_deref(), Some("a"));
+        assert_eq!(links["d"].as_deref(), Some("a"));
+        assert_eq!(links["e"].as_deref(), Some("b"));
+        assert_eq!(moved.stage_parameters[0].stage_id, "b");
+        for invalid in [
+            edge(Some("c"), Some("d")),
+            edge(Some("b"), None),
+            edge(Some("x"), None),
+        ] {
+            assert!(
+                mutate(&pool, vec![create(task("rollback")), place("b", invalid)])
+                    .await
+                    .is_err()
+            );
+            assert_eq!(snapshot(&pool).await.unwrap(), moved);
+        }
+        let first = mutate_snapshot(&pool, vec![place("d", edge(None, Some("a")))])
+            .await
+            .unwrap();
+        assert_eq!(parents(&first)["d"], None);
+        assert_eq!(parents(&first)["a"].as_deref(), Some("d"));
+        let peer = mutate_snapshot(
+            &pool,
+            vec![place(
+                "e",
+                json!({"kind":"peer","anchor_id":"c","before":true}),
+            )],
+        )
+        .await
+        .unwrap();
+        assert_eq!(parents(&peer)["e"], parents(&peer)["c"]);
+        let kids: Vec<_> = peer
+            .stages
+            .iter()
+            .filter(|s| s.parent_stage_id.as_deref() == Some("a"))
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(kids, ["e", "c"]);
+        let new_root = mutate_snapshot(&pool, vec![place("e", json!({"kind":"root"}))])
+            .await
+            .unwrap();
+        assert_eq!(parents(&new_root)["e"], None);
+        let branch = mutate_snapshot(&pool, vec![place("e", edge(Some("a"), None))])
+            .await
+            .unwrap();
+        assert_eq!(parents(&branch)["e"].as_deref(), Some("a"));
+        pool.close().await;
+        let pool = open(&path).await;
+        assert_eq!(snapshot(&pool).await.unwrap(), branch);
+    });
+}
+
+#[test]
 fn five_tables_crud_and_reopen_keep_data() {
     tauri::async_runtime::block_on(async {
         let dir = tempfile::tempdir().unwrap();
@@ -198,7 +426,7 @@ fn forward_migration_preserves_records_and_foreign_keys_are_per_connection() {
             })
             .collect::<Vec<_>>();
         versions.push(sqlx::migrate::Migration::new(
-            3,
+            versions.last().unwrap().version + 1,
             "test_forward_upgrade".into(),
             sqlx::migrate::MigrationType::ReversibleUp,
             "CREATE INDEX test_task_title_index ON tasks(title);".into(),
@@ -330,7 +558,7 @@ fn stable_order_and_atomic_migration_failure() {
         let before = snapshot(&pool).await.unwrap();
         assert!(before.tasks[0].id < before.tasks[1].id);
         let migration = sqlx::migrate::Migration::new(
-            3,
+            migrations().last().unwrap().version + 1,
             "broken".into(),
             sqlx::migrate::MigrationType::ReversibleUp,
             "CREATE TABLE should_rollback (id TEXT); INSERT INTO not_a_table VALUES(1);".into(),
@@ -546,5 +774,90 @@ fn experiment_date_and_time_constraints_reject_invalid_values() {
         let records = snapshot(&pool).await.unwrap().experiments;
         assert_eq!(records[0].record_time, "23:59");
         pool.close().await;
+    });
+}
+
+#[test]
+fn sample_order_preserves_legacy_sort_and_survives_transfers_and_restart() {
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("order.db");
+        let pool = open(&path).await;
+        for migration in migrations().into_iter().take(3) {
+            sqlx::raw_sql(migration.sql).execute(&pool).await.unwrap();
+        }
+        sqlx::raw_sql(
+            "INSERT INTO projects(id,name) VALUES('p','甲'),('q','乙');
+            INSERT INTO samples(id,project_id,name,created_at) VALUES
+            ('a','p','同名','2'),('b','p','同名','1'),('c','p','同名','2'),('d','q','样品','1');
+            INSERT INTO stages(id,sample_id,title) VALUES ('s','a','观察');
+            INSERT INTO stage_parameters(id,stage_id,name,value) VALUES ('v','s','倍数','400');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/004_sample_order.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ids = |s: &Snapshot, p: &str| {
+            s.samples
+                .iter()
+                .filter(|r| r.project_id == p)
+                .map(|r| r.id.clone())
+                .collect::<Vec<_>>()
+        };
+        let place = |id: &str, src: &str, dest: &str, before: Option<&str>| {
+            change(json!({
+                "operation":"place_sample","sample_id":id,"from_project_id":src,"project_id":dest,"before_id":before
+            }))
+        };
+        let initial = snapshot(&pool).await.unwrap();
+        assert_eq!(ids(&initial, "p"), ["b", "a", "c"]);
+        let first = mutate_snapshot(&pool, vec![place("c", "p", "p", Some("b"))])
+            .await
+            .unwrap();
+        assert_eq!(ids(&first, "p"), ["c", "b", "a"]);
+        let last = mutate_snapshot(&pool, vec![place("c", "p", "p", None)])
+            .await
+            .unwrap();
+        assert_eq!(last, initial);
+        assert!(
+            mutate_snapshot(&pool, vec![place("a", "p", "q", Some("b"))])
+                .await
+                .is_err()
+        );
+        assert!(mutate_snapshot(&pool, vec![place("a", "q", "p", None)])
+            .await
+            .is_err());
+        assert_eq!(snapshot(&pool).await.unwrap(), initial);
+        let moved = mutate_snapshot(&pool, vec![place("a", "p", "q", Some("d"))])
+            .await
+            .unwrap();
+        assert_eq!(ids(&moved, "q"), ["a", "d"]);
+        assert_eq!(ids(&moved, "p"), ["b", "c"]);
+        assert_eq!(moved.stages, initial.stages);
+        assert_eq!(moved.stage_parameters, initial.stage_parameters);
+        let copy = uuid::Uuid::new_v4().to_string();
+        let after = mutate_snapshot(
+            &pool,
+            vec![
+                change(
+                    json!({"operation":"copy_sample","sample_id":"a","project_id":"p","id":copy}),
+                ),
+                change(json!({"operation":"move_sample","sample_id":"d","project_id":"p"})),
+                update(
+                    "b",
+                    json!({"entity":"sample","project_id":"p","name":"重新命名","composition":""}),
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(&after, "p"), ["b", "c", copy.as_str(), "d"]);
+        pool.close().await;
+        let reopened = open(&path).await;
+        assert_eq!(snapshot(&reopened).await.unwrap(), after);
+        reopened.close().await;
     });
 }

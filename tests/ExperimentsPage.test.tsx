@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import App from '../src/App';
 import type { Experiment, Snapshot } from '../src/types';
 import { monthLabel, parseDate, todayString } from '../src/services/experiments';
@@ -112,6 +112,29 @@ describe('实验记录页',()=>{
     await waitFor(()=>expect(db.mutateSnapshot).toHaveBeenCalledWith([{operation:'delete',entity:'experiment',id:'r1',confirmed:true}]));
   });
 
+  it('跨年切月、选择相邻月及返回列表后不会误用旧日期',async()=>{
+    vi.useFakeTimers({toFake:['Date'],now:new Date(2026,11,12,12)});
+    onTestFinished(()=>{vi.useRealTimers();});
+    const user=await open();
+    const press=(name:string)=>user.click(screen.getByRole('button',{name}));
+    await press('日历');
+    await press('12 月 8 日，0 条记录');
+    await press('下个月');
+    expect(screen.queryByRole('region',{name:'2026-12-08 的实验记录'})).toBeNull();
+    await press('+ 今天新建 · 2026-12-12');
+    expect(screen.getByLabelText('日期')).toHaveValue('2026-12-12');
+    await user.keyboard('{Escape}');
+    await press('12 月 30 日，0 条记录');
+    expect(screen.getByRole('button',{name:'2026 年 12 月'})).toBeVisible();
+    await press('样品');await press('记录');
+    await press('+ 在 2026-12-30 新建');
+    expect(screen.getByLabelText('日期')).toHaveValue('2026-12-30');
+    await user.keyboard('{Escape}');
+    await press('列表');
+    await press('+ 新建记录');
+    expect(screen.getByLabelText('日期')).toHaveValue('2026-12-12');
+  });
+
   it('日历视图区分有记录的日期与今天，并可查看当天记录',async()=>{
     const today=todayString();
     const { month }=parseDate(today);
@@ -151,6 +174,8 @@ describe('实验记录页',()=>{
   });
 
   it('年月选择器直接跳到几年前的月份，并标出有记录的月份',async()=>{
+    vi.useFakeTimers({toFake:['Date'],now:new Date(2026,9,15,12)});
+    onTestFinished(()=>{vi.useRealTimers();});
     const user=await open([
       record({id:'old',title:'2019 年的记录',record_date:'2019-03-05',record_time:'10:30'}),
       record({id:'now',record_date:'2026-10-15'}),
@@ -185,6 +210,8 @@ describe('实验记录页',()=>{
   });
 
   it('跳到别的月份会清空不属于该月的选中日期',async()=>{
+    vi.useFakeTimers({toFake:['Date'],now:new Date(2026,9,15,12)});
+    onTestFinished(()=>{vi.useRealTimers();});
     const user=await open([record({id:'r1',record_date:'2026-10-15'})]);
     await user.click(screen.getByRole('button',{name:'日历'}));
     await user.click(screen.getByRole('button',{name:'10 月 15 日，1 条记录'}));

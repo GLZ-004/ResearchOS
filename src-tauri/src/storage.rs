@@ -350,6 +350,35 @@ async fn validate(pool: &SqlitePool) -> Result<(), String> {
     Ok(())
 }
 
+// 便携版原地升级之前保留旧格式。VACUUM INTO 同时包含 WAL 内已提交的记录。
+// 旧配置目录的导入、备份还原均在临时副本上迁移，不需要在这里重复备份。
+async fn protect_legacy_database(pool: &SqlitePool, database: &Path) -> Result<(), String> {
+    let tracked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations')",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if tracked {
+        let version: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(version),0) FROM _sqlx_migrations")
+                .fetch_one(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+        if matches!(version, 1..=3) {
+            let stamp = timestamp(pool).await?;
+            let target = database.with_file_name(format!(
+                "researchos-before-upgrade-{stamp}-{}.db",
+                uuid::Uuid::new_v4().simple()
+            ));
+            snapshot_to(pool, &target).await.map_err(|e| {
+                format!("升级前备份失败，数据库未升级。请检查软件目录的可写权限与可用空间。{e}")
+            })?;
+        }
+    }
+    Ok(())
+}
+
 async fn initialize(paths: &StoragePaths) -> Result<SqlitePool, String> {
     if !paths.database.try_exists().map_err(|e| e.to_string())? {
         let folder = paths.database.parent().ok_or("无法确定数据库目录")?;
@@ -401,6 +430,10 @@ async fn initialize(paths: &StoragePaths) -> Result<SqlitePool, String> {
         }
     }
     let pool = connect(&paths.database, 5).await?;
+    if let Err(error) = protect_legacy_database(&pool, &paths.database).await {
+        pool.close().await;
+        return Err(error);
+    }
     if let Err(error) = validate(&pool).await {
         pool.close().await;
         return Err(error);

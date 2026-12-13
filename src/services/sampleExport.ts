@@ -9,7 +9,11 @@ export function sampleText(data:Snapshot,sample:Sample,stageIds:readonly string[
   const lines=[`项目：${data.projects.find(project=>project.id===sample.project_id)?.name || '未填写'}`,`样品：${sample.name}`,`成分：${sample.composition || '未填写'}`,'',`经历阶段：${stages.length?`已选 ${stages.filter(stage=>chosen.has(stage.id)).length} / 共 ${stages.length} 个`:'无'}`];
   stages.forEach((stage,index)=>{
     if(!chosen.has(stage.id)) return;
-    lines.push('',`阶段 ${index+1}：${stage.title}`,`日期：${stage.stage_date || '未填写'}`,`描述：${stage.description || '未填写'}`,'参数：');
+    lines.push('',`阶段 ${index+1}：${stage.title}`);
+    if(stage.branch_name) lines.push(`分支：${stage.branch_name}`);
+    const parent=stages.findIndex(row=>row.id===stage.parent_stage_id);
+    if(parent>=0) lines.push(`上一步：阶段 ${parent+1}`);
+    lines.push(`日期：${stage.stage_date || '未填写'}`,`描述：${stage.description || '未填写'}`,'参数：');
     const parameters=ordered(data.stage_parameters.filter(parameter=>parameter.stage_id===stage.id));
     if(!parameters.length) lines.push('  无');
     parameters.forEach(parameter=>lines.push(`  ${parameter.name}：${parameter.value}${parameter.unit?` ${parameter.unit}`:''}`));

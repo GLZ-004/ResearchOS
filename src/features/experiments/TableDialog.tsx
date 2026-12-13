@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import TaskDialog from '../tasks/TaskDialog';
+import Dialog from '../../components/Dialog';
 import type { TableData } from '../../services/recordBody';
 
 const MAX_COLUMNS=8;
@@ -53,7 +53,7 @@ export default function TableDialog({ initial, editing, onClose, onConfirm }: {
     }
   }
 
-  return <TaskDialog title={editing ? '编辑表格' : '插入表格'} busy={false} onClose={onClose} className="table-dialog">
+  return <Dialog title={editing ? '编辑表格' : '插入表格'} busy={false} onClose={onClose} className="table-dialog">
     <div className="table-tools">
       <span>{columns} 列 · {rows.length} 行数据</span>
       <button type="button" onClick={addRow}>+ 行</button>
@@ -74,5 +74,5 @@ export default function TableDialog({ initial, editing, onClose, onConfirm }: {
       <button type="button" onClick={onClose}>取消</button>
       <button type="button" className="primary" onClick={() => onConfirm({ head, rows })}>{editing ? '保存表格' : '插入表格'}</button>
     </div>
-  </TaskDialog>;
+  </Dialog>;
 }

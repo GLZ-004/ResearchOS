@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import TaskDialog from '../tasks/TaskDialog';
+import Dialog from '../../components/Dialog';
 import {
   backupLabel, backupStatus, chooseBackupDirectory, fileName,
   manualBackup, pickBackupFile, restoreBackup, restoreBackupPath, sizeLabel,
@@ -79,7 +79,7 @@ export default function BackupDialog({ snapshot, onRestored, onDone, onClose }: 
 
   const counts=`任务 ${snapshot.tasks.length} · 项目 ${snapshot.projects.length} · 样品 ${snapshot.samples.length} · 阶段 ${snapshot.stages.length} · 参数 ${snapshot.stage_parameters.length} · 实验记录 ${snapshot.experiments.length}`;
   const sameDrive=Boolean(database && directory && database.slice(0,2).toLowerCase()===directory.slice(0,2).toLowerCase());
-  return <TaskDialog title="数据备份与恢复" busy={busy} onClose={onClose}>
+  return <Dialog title="数据备份与恢复" busy={busy} onClose={onClose}>
     <dl className="backup-summary">
       <div><dt>当前数据库</dt><dd>{database || '读取中…'}</dd></div>
       <div><dt>当前内容</dt><dd>{counts}</dd></div>
@@ -124,5 +124,5 @@ export default function BackupDialog({ snapshot, onRestored, onDone, onClose }: 
           <button disabled={busy} onClick={onClose}>关闭</button>
         </div>
       </>}
-  </TaskDialog>;
+  </Dialog>;
 }

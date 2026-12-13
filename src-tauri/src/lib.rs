@@ -1,5 +1,6 @@
 mod database;
 mod export;
+mod stage_placement;
 mod storage;
 mod tasks;
 

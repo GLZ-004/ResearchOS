@@ -33,7 +33,7 @@ it('默认全选，支持取消全选和部分选择；仅导出选中阶段及�
   const {user,dialog}=await openExport();
   const boxes=within(dialog).getAllByRole('checkbox');
   expect(boxes).toHaveLength(2);boxes.forEach(box=>expect(box).toBeChecked());
-  expect(boxes[0]).toHaveAccessibleName('1. 重复阶段 2026-10-19');
+  expect(boxes[0]).toHaveAccessibleName('1. 重复阶段 主路线 · 起点 · 2026-10-19');
   await user.click(within(dialog).getByRole('button',{name:'取消全选'}));
   expect(within(dialog).getByRole('button',{name:'选择位置并导出'})).toBeDisabled();
   await user.click(boxes[0]);
@@ -83,3 +83,15 @@ it('无阶段时可导出基本信息；取消选择窗口不调用文件保存'
   expect(mocks.invoke.mock.calls[0][1].contents).toContain('经历阶段：无');
 });
 
+
+it('同名阶段显示所属分支、上一步及原编号',async()=>{
+  const origin=fixture.stages[1];
+  const branches=['A 组','B 组'].map((branch_name,i)=>({...origin,id:'branch'+i,
+    title:'处理',branch_name,parent_stage_id:origin.id,sort_order:i+1}));
+  const children=branches.map((branch,i)=>({...origin,id:'child'+i,parent_stage_id:branch.id,sort_order:i+3}));
+  mocks.loadSnapshot.mockResolvedValue({...fixture,stages:[{...origin,parent_stage_id:null},...branches,...children]});
+  const {dialog}=await openExport();
+  const choices=within(dialog).getAllByRole('checkbox');
+  expect(choices[3]).toHaveAccessibleName(/4. 重复阶段 A 组 · 上一步 2/);
+  expect(choices[4]).toHaveAccessibleName(/5. 重复阶段 B 组 · 上一步 3/);
+});

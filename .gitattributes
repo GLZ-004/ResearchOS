@@ -1,0 +1,2 @@
+# SQLx migration checksums must stay identical on Windows checkouts.
+src-tauri/migrations/*.sql text eol=lf

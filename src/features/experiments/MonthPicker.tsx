@@ -18,7 +18,7 @@ export default function MonthPicker({ year, month, years, months, onSelect, onTo
     const rect=trigger.current.getBoundingClientRect();
     const box=popup.current;
     box.style.left=`${Math.max(8,Math.min(rect.left,innerWidth-box.offsetWidth-8))}px`;
-    box.style.top=`${rect.bottom+4}px`;
+    box.style.top=String(Math.max(8, Math.min(rect.bottom+4,innerHeight-box.offsetHeight-8)))+"px";
   },[open]);
   useEffect(()=>{ if (open) setCursorYear(year); },[open,year]);
   useEffect(() => {

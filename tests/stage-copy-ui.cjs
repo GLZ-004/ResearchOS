@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const out='artifacts/stage-copy';
 const source={id:'source',sample_id:'s1',title:'SPS 烧结与长阶段名称的复制检查',stage_date:'2024-02-29',description:'第一行记录\n第二行：保留 Unicode 与自由文本',sort_order:0,created_at:'original',updated_at:'original'};
 const parameters=[{id:'pa1',stage_id:'source',name:'温度',value:'1300–1400 / 未测',unit:'°C',sort_order:0},{id:'pa2',stage_id:'source',name:'气氛',value:'Ar',unit:'',sort_order:1}];
-let fixture={tasks:[],projects:[{id:'p1',name:'材料研究'},{id:'p2',name:'阻氚涂层'}],samples:[{id:'s1',project_id:'p1',name:'Cr-025',composition:'Mo₂NiB₂-Cr'},{id:'s2',project_id:'p2',name:'Cr-050 · 第二批重复验证样品',composition:'同一成分自由文本与长名称检查'},{id:'s3',project_id:'p2',name:'Cr-050 · 第二批重复验证样品',composition:''}],stages:[source,{...source,id:'next',title:'后续阶段',sort_order:1},{...source,id:'target-stage',sample_id:'s2',title:'已有目标阶段',sort_order:8}],stage_parameters:parameters};
+let fixture={tasks:[],experiments:[],projects:[{id:'p1',name:'材料研究'},{id:'p2',name:'阻氚涂层'}],samples:[{id:'s1',project_id:'p1',name:'Cr-025',composition:'Mo₂NiB₂-Cr'},{id:'s2',project_id:'p2',name:'Cr-050 · 第二批重复验证样品',composition:'同一成分自由文本与长名称检查'},{id:'s3',project_id:'p2',name:'Cr-050 · 第二批重复验证样品',composition:''}],stages:[source,{...source,id:'next',title:'后续阶段',sort_order:1},{...source,id:'target-stage',sample_id:'s2',title:'已有目标阶段',sort_order:8}],stage_parameters:parameters};
 let failing=true;
 (async()=>{
   fs.mkdirSync(out,{recursive:true});
@@ -17,6 +17,14 @@ let failing=true;
       if(failing) throw new Error('测试保存失败，请重试');
       const next=structuredClone(fixture);
       for(const change of changes) {
+        if(change.operation==='place_stage') {
+          assert.deepEqual(change.position,{kind:'peer',anchor_id:source.id,before:false});
+          const rows=next.stages.filter(row=>row.sample_id===change.sample_id && row.id!==change.id);
+          const copy=next.stages.find(row=>row.id===change.id);
+          rows.splice(1,0,copy);
+          rows.forEach((row,index)=>{row.sort_order=index;});
+          continue;
+        }
         const key=change.record.entity==='stage'?'stages':'stage_parameters';
         const row={...change.record,id:change.id};delete row.entity;
         if(change.operation==='create') next[key].push(row);
@@ -24,8 +32,8 @@ let failing=true;
       }
       fixture=next;return next;
     });
-    await page.route('**/src/services/database.ts*',route=>route.fulfill({contentType:'application/javascript',body:`export async function loadSnapshot(){return ${JSON.stringify(fixture)}}; export async function mutateSnapshot(changes){return window.copyTestSave(changes)}; export async function deleteImpact(){return {samples:0,stages:0,stage_parameters:0}}`}));
-    await page.goto('http://127.0.0.1:1421');
+    await page.route('**/src/services/database.ts*',route=>route.fulfill({contentType:'application/javascript',body:`export async function databasePath(){return "fixture"};export async function loadSnapshot(){return ${JSON.stringify(fixture)}}; export async function mutateSnapshot(changes){return window.copyTestSave(changes)}; export async function deleteImpact(){return {samples:0,stages:0,stage_parameters:0}}`}));
+    await page.goto(process.env.UI_BASE_URL || 'http://127.0.0.1:1421');
     await page.getByRole('button',{name:'待办 0',exact:true}).waitFor();
     await page.getByRole('button',{name:'样品',exact:true}).click();
     await page.getByRole('button',{name:'材料研究',exact:true}).click();
@@ -61,7 +69,7 @@ let failing=true;
     await page.setViewportSize({width:1120,height:760});
     await page.screenshot({path:`${out}/copied-target-1120.png`});
     await page.getByRole('button',{name:`阶段操作：${source.title}（2）`,exact:true}).click();
-    await page.getByRole('menuitem',{name:'编辑阶段',exact:true}).click();
+    await page.getByRole('menuitem',{name:'修改阶段',exact:true}).click();
     await page.getByRole('textbox',{name:'阶段名称',exact:true}).fill('独立修改副本');
     await page.getByRole('textbox',{name:'参数值 1',exact:true}).fill('1500');
     await page.getByRole('button',{name:'保存修改',exact:true}).click();
@@ -81,7 +89,7 @@ let failing=true;
     assert.deepEqual(same.map(stage=>stage.title),[source.title,source.title,'后续阶段']);
     assert.deepEqual(same.map(stage=>stage.sort_order),[0,1,2]);
     assert.deepEqual(same[0],source);
-    assert.equal(await page.locator('.stage-record').nth(1).locator('details').getAttribute('open'),'');
+    assert.equal(await page.locator('.stage-record').nth(1).locator('.stage-select').getAttribute('aria-pressed'),'true');
     await page.screenshot({path:`${out}/same-sample-copy-1120.png`});
     assert.deepEqual(errors,[]);
     console.log('PASS copy UI fixtures: grouped targets; duplicate names; 5 widths; failure/retry; cancel; full cross-project copy; independent copy editing; unchanged source; same-sample insertion and opened copy.');

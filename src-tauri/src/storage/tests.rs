@@ -659,3 +659,98 @@ fn restore_rejects_live_corrupt_and_newer_files_without_losing_data() {
         );
     });
 }
+
+#[test]
+fn portable_v1_v2_v3_upgrade_preserves_order_and_reopens_and_restores_original() {
+    tauri::async_runtime::block_on(async {
+        for version in [1, 2, 3] {
+            let root = tempfile::tempdir().unwrap();
+            let p = paths(root.path());
+            let folder = p.database.parent().unwrap();
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::File::create_new(&p.database).unwrap();
+            let old = connect(&p.database, 1).await.unwrap();
+            let migrations = database::migrations()
+                .into_iter()
+                .take(version)
+                .map(|m| {
+                    sqlx::migrate::Migration::new(
+                        m.version,
+                        m.description.into(),
+                        sqlx::migrate::MigrationType::ReversibleUp,
+                        m.sql.into(),
+                        false,
+                    )
+                })
+                .collect::<Vec<_>>();
+            sqlx::migrate::Migrator {
+                migrations: std::borrow::Cow::Owned(migrations),
+                ..sqlx::migrate::Migrator::DEFAULT
+            }
+            .run(&old)
+            .await
+            .unwrap();
+            sqlx::raw_sql("INSERT INTO tasks(id,title) VALUES ('t','原任务');
+                INSERT INTO projects(id,name) VALUES ('p','项目');
+                INSERT INTO samples(id,project_id,name,composition) VALUES ('s','p','样品','Al₂O₃');
+                INSERT INTO stages(id,sample_id,title,sort_order) VALUES ('b','s','观察',9),('a','s','观察',2);
+                INSERT INTO stage_parameters(id,stage_id,name,value,unit) VALUES ('v','b','宽度','12','µm');")
+                .execute(&old).await.unwrap();
+            if version >= 2 {
+                sqlx::query("INSERT INTO experiments(id,title,record_date,record_time,description) VALUES ('e','日志','2024-02-29','12:34','原文')")
+                    .execute(&old).await.unwrap();
+            }
+            old.close().await;
+            let copies = || {
+                std::fs::read_dir(folder)
+                    .unwrap()
+                    .flatten()
+                    .filter(|e| {
+                        e.file_name()
+                            .to_string_lossy()
+                            .starts_with("researchos-before-upgrade-")
+                    })
+                    .map(|e| e.path())
+                    .collect::<Vec<_>>()
+            };
+            let pool = storage(root.path()).pool().await.unwrap();
+            let original = database::snapshot(&pool).await.unwrap();
+            assert_eq!(original.tasks[0].title, "原任务");
+            assert_eq!(original.samples[0].composition, "Al₂O₃");
+            assert_eq!(original.stages[0].parent_stage_id, None);
+            assert_eq!(
+                original.stages[1].parent_stage_id.as_deref(),
+                if version < 3 { Some("a") } else { None }
+            );
+            assert_eq!(original.stage_parameters[0].unit, "µm");
+            assert_eq!(original.experiments.len(), usize::from(version >= 2));
+            if version >= 2 {
+                assert_eq!(original.experiments[0].description, "原文");
+            }
+            let changes = serde_json::from_value(json!([
+                {"operation":"update","id":"s","record":{"entity":"sample","project_id":"p","name":"新名称","composition":"Al₂O₃"}}
+            ])).unwrap();
+            let saved = database::mutate_snapshot(&pool, changes).await.unwrap();
+            assert_eq!(saved.samples[0].name, "新名称");
+            pool.close().await;
+            let app = storage(root.path());
+            let reopened = app.pool().await.unwrap();
+            assert_eq!(database::snapshot(&reopened).await.unwrap(), saved);
+            assert_eq!(copies().len(), 1);
+            let backup = copies().pop().unwrap();
+            let before = std::fs::read(&backup).unwrap();
+            let source = connect(&backup, 1).await.unwrap();
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations")
+                .fetch_one(&source)
+                .await
+                .unwrap();
+            assert_eq!(count, version as i64);
+            source.close().await;
+            app.restore_from(&backup).await.unwrap();
+            assert_eq!(std::fs::read(&backup).unwrap(), before);
+            let restored = app.pool().await.unwrap();
+            assert_eq!(database::snapshot(&restored).await.unwrap(), original);
+            restored.close().await;
+        }
+    });
+}

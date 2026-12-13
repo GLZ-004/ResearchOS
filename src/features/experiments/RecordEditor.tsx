@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { ClipboardEvent } from 'react';
-import TaskDialog from '../tasks/TaskDialog';
+import Dialog from '../../components/Dialog';
 import TableDialog from './TableDialog';
 import { categories } from '../../services/experiments';
 import { emptyTable, findTableAt, formatTable, tableFromPlainText } from '../../services/recordBody';
@@ -64,7 +64,7 @@ export default function RecordEditor({ draft, creating, busy, error, onClose, on
   }
 
   return <>
-    <TaskDialog title={creating ? '新建记录' : '编辑记录'} busy={busy} onClose={onClose}>
+    <Dialog className="record-editor" title={creating ? '新建记录' : '编辑记录'} busy={busy} onClose={onClose}>
     <form onSubmit={event => {
       event.preventDefault(); if (busy) return;
       if (!title.trim()) { setValidation('标题不能为空'); return; }
@@ -73,10 +73,11 @@ export default function RecordEditor({ draft, creating, busy, error, onClose, on
       setValidation(null);
       void onSave({ ...draft, title: title.trim(), record_date: date, record_time: time, category: category.trim(), description });
     }}>
-      <label>标题<input autoFocus value={title} disabled={busy} onChange={event => { setTitle(event.target.value); setValidation(null); }} /></label>
+      <div className="record-metadata"><label>标题<input autoFocus value={title} disabled={busy} onChange={event => { setTitle(event.target.value); setValidation(null); }} /></label>
       <div className="record-fields">
         <label>日期<input type="date" value={date} disabled={busy} onChange={event => { setDate(event.target.value); setValidation(null); }} /></label>
         <label>时间<input type="time" value={time} disabled={busy} onChange={event => { setTime(event.target.value); setValidation(null); }} /></label>
+      </div>
       </div>
       <div className="record-field">
         <span className="record-field-label">类型</span>
@@ -87,16 +88,18 @@ export default function RecordEditor({ draft, creating, busy, error, onClose, on
       </div>
       <div className="record-body-tools">
         <button type="button" className="text-button" disabled={busy} onClick={openTable}>{inTable ? '编辑表格' : '插入表格'}</button>
-        <span>{inTable ? '光标在表格里，点按钮直接改内容' : '用网格填表格；也可以从 Excel 复制一块区域粘进来'}</span>
+        <span>{inTable ? '光标在表格里，点按钮直接改内容' : '可直接粘贴 Excel 或 WPS 表格'}</span>
       </div>
-      <label>正文<textarea ref={body} rows={9} value={description} placeholder="目的、步骤、现象、结果…" disabled={busy}
+      <label className="record-writing">正文<textarea ref={body} rows={9} value={description} placeholder="目的、步骤、现象、结果…" disabled={busy}
         onChange={event => setDescription(event.target.value)}
         onPaste={handlePaste}
         onSelect={event => setInTable(Boolean(findTableAt(description,event.currentTarget.selectionStart)))} /></label>
+      <div className="record-footer">
       {(validation || error) && <p role="alert" className="form-error">{validation || error}</p>}
       <div className="dialog-actions"><button type="button" disabled={busy} onClick={onClose}>取消</button><button type="submit" className="primary" disabled={busy}>{busy ? '保存中…' : creating ? '创建记录' : '保存修改'}</button></div>
+      </div>
     </form>
-    </TaskDialog>
+    </Dialog>
     {tableDraft && <TableDialog initial={tableDraft.table} editing={tableDraft.range.start!==tableDraft.range.end} onClose={() => setTableDraft(null)} onConfirm={applyTable} />}
   </>;
 }

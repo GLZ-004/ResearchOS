@@ -7,6 +7,7 @@ const longTitle='核对 Mo₂NiB₂-Cr 系列样品的 SPS 烧结记录、称量
 const sampleName='Cr-025 · 第二批重复验证样品';
 const stageTitle='SPS 烧结与长阶段标题的换行检查';
 const snapshot={
+  experiments:[],
   tasks:[
     {id:'ui-1',title:longTitle,description:'核对样品编号与实验条件。\n温度 1300–1400 °C，压力 30 MPa。',status:'todo',sort_order:0},
     {id:'ui-2',title:'整理 Cr 占位偏好相关文献',description:'记录不同成分的对比依据。',status:'doing',sort_order:0},
@@ -30,7 +31,7 @@ function contrast(a,b) {
   const browser=await chromium.launch({channel:'msedge',headless:true});
   try {
     const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
-    await page.route('**/src/services/database.ts*',route=>route.fulfill({contentType:'application/javascript',body:`export async function loadSnapshot(){return ${JSON.stringify(fixture)}}; export async function mutateSnapshot(){throw new Error('测试保存失败')}; export async function deleteImpact(){return {samples:0,stages:0,stage_parameters:0}}`}));
+    await page.route('**/src/services/database.ts*',route=>route.fulfill({contentType:'application/javascript',body:`export async function databasePath(){return "fixture"};export async function loadSnapshot(){return ${JSON.stringify(fixture)}}; export async function mutateSnapshot(){throw new Error('测试保存失败')}; export async function deleteImpact(){return {samples:0,stages:0,stage_parameters:0}}`}));
     await page.route('**/src/services/tasks.ts*',route=>route.fulfill({contentType:'application/javascript',body:'export async function taskAction(){throw new Error("测试保存失败：请稍后重试。")}'}));
     await page.goto(process.env.UI_BASE_URL || 'http://127.0.0.1:1420');await page.getByRole('button',{name:'待办 1',exact:true}).waitFor();
     for(const width of [1440,1120,800,640,560]) {
@@ -85,13 +86,13 @@ function contrast(a,b) {
     await separator.dblclick();
     assert.equal(await separator.getAttribute('aria-valuenow'),'248');
     await page.getByText(stageTitle,{exact:true}).click();
-    await page.locator('.stage-preview').waitFor({state:'visible'});
+    await page.locator('.stage-readonly').waitFor({state:'detached'});
     await page.getByText(stageTitle,{exact:true}).click();
-    await page.locator('.stage-preview').waitFor({state:'detached'});
+    await page.locator('.stage-readonly').waitFor({state:'visible'});
     await page.screenshot({path:`${outputDir}/samples-refined-1120.png`});
     await page.emulateMedia({reducedMotion:'reduce'});
     assert.equal(await page.locator('.sample-button').first().evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
-    fixture={tasks:[],projects:[],samples:[],stages:[],stage_parameters:[]};
+    fixture={tasks:[],experiments:[],projects:[],samples:[],stages:[],stage_parameters:[]};
     await page.setViewportSize({width:1120,height:760});
     await page.reload();
     await page.getByRole('button',{name:'待办 0',exact:true}).waitFor();

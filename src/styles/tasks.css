@@ -1,0 +1,23 @@
+.task-group { margin-bottom: 24px; }
+.task-list { margin-top: var(--space-2); }
+.task-row { display: grid; grid-template-columns: 16px 32px minmax(0,1fr) 28px 28px; align-items: start; position: relative; gap: 8px; min-height: 44px; padding: 8px 8px 8px 0; border-radius: var(--radius); }
+.task-row:hover,.task-row:focus-within { background: var(--surface-secondary); }
+.task-content { min-width: 0; }
+button.task-title { display: block; width: 100%; padding: 1px 0; border: 0; background: transparent; font-size: 14px; font-weight: 400; line-height: 22px; text-align: left; overflow-wrap: anywhere; }
+button.task-title:hover:not(:disabled),button.task-title:disabled { color: inherit; background: transparent; }
+.task-row.done button.task-title { color: var(--text-secondary); }
+.task-note { margin-top: 4px; color: var(--text-secondary); font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-empty { padding: 8px 24px; color: var(--text-muted); font-size: 13px; }
+.status-icon.doing { color: var(--doing); }
+.status-icon.todo { color: var(--todo); }
+.status-icon.done { color: var(--done); }
+.drag-handle { min-width: 14px; cursor: grab; opacity: .55; }
+.drag-handle:active { cursor: grabbing; }
+.more-menu > button { opacity: .55; }
+.task-row:hover .drag-handle,.task-row:focus-within .drag-handle,.task-row:hover .more-menu > button,.task-row:focus-within .more-menu > button,.more-menu > button[aria-expanded='true'] { opacity: 1; }
+.drop-group { border-radius: var(--radius); outline: 1px dashed var(--interaction); outline-offset: 4px; }
+.drop-before::before { content: ''; position: absolute; top: -1px; right: 0; left: 24px; height: 2px; background: var(--interaction); }
+.drop-end { height: 2px; margin-left: 24px; background: var(--interaction); }
+
+.task-row .icon-button { width: 100%; height: 32px; margin-top: -4px; }
+.task-row .status-icon { width: 20px; height: 20px; }

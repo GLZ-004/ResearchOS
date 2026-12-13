@@ -61,6 +61,21 @@ describe('阶段 2 数据库界面', () => {
     expect(screen.getByRole('heading', { name: '样品 A' })).toBeInTheDocument();
     expect(screen.getByText('Mo₂NiB₂-Cr')).toBeInTheDocument();
     await user.click(screen.getByText('SPS 烧结'));
-    expect(screen.getByText('1300–1400 °C')).toBeInTheDocument();
+    expect(screen.getByText('1300–1400')).toBeVisible();
+    expect(screen.getByText('°C')).toBeVisible();
   });
+});
+
+it('跨页返回保持分组折叠，并可展开长备注',async()=>{
+  const user=userEvent.setup();
+  loadSnapshot.mockResolvedValue({...empty,tasks:[{id:'a',title:'长任务',status:'done',sort_order:0,description:'第一行\n第二行\n第三行'}]});
+  render(<App/>);
+  const title=await screen.findByRole('button',{name:'长任务'});
+  expect(title).toHaveAttribute('aria-expanded','false');
+  await user.click(title);
+  expect(title).toHaveAttribute('aria-expanded','true');
+  await user.click(screen.getByRole('button',{name:'已完成 1'}));
+  await user.click(screen.getByRole('button',{name:'记录'}));
+  await user.click(screen.getByRole('button',{name:'任务'}));
+  expect(screen.getByRole('button',{name:'已完成 1'})).toHaveAttribute('aria-expanded','false');
 });

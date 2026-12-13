@@ -1,0 +1,73 @@
+.action-notice {
+  display: flex; align-items: center; gap: 10px; position: fixed; bottom: 16px; right: 20px;
+  max-width: min(430px,calc(100vw - 48px)); z-index: 10; background: var(--surface);
+  border: 1px solid var(--line); box-shadow: var(--shadow-overlay); padding: 8px 10px 8px 14px;
+  border-radius: var(--radius-overlay); font-size: 13px;
+}
+.action-notice > span { overflow-wrap: anywhere; max-height: 90px; overflow: auto; }
+.action-notice > [role=alert] { color: var(--danger); }
+.action-notice button { flex: none; color: var(--accent); padding: 3px 8px; }
+.action-notice .icon-button { padding: 0; color: var(--text-secondary); font-size: 18px; }
+@media (prefers-reduced-motion: no-preference) {
+  .sample-grip { transition: opacity 100ms ease; }
+  .action-notice { animation: action-in 167ms cubic-bezier(0,0,0,1); }
+  @keyframes action-in { from { opacity: 0; transform: translateY(5px); } }
+}
+
+.inline-editor { min-width: 0; padding: 16px; border-radius: 9px; background: var(--surface); border: 1px solid #abc5de; scroll-margin: 12px; }
+.inline-editor label { display: grid; gap: 6px; margin-bottom: 12px; color: var(--text-secondary); font-size: 13px; }
+.inline-editor :is(input,textarea) { min-width: 0; color: var(--text); font-size: 14px; }
+.inline-editor textarea { resize: vertical; line-height: 1.65; }
+.inline-editor .dialog-actions { margin-top: 10px; align-items: center; }
+:is(.inline-editor,.record-editor) .dialog-actions::before {
+  content: "Ctrl + S 保存    Esc 取消"; white-space: pre; margin-right: auto; font-size: 12px; color: var(--text-muted);
+}
+.project .inline-editor .dialog-actions::before { display: none; }
+@media(max-width: 780px) { .inline-editor .dialog-actions::before { display: none; } }
+.row-edit { opacity: .6; }
+:is(.task-row,.record-row):is(:hover,:focus-within) .row-edit { opacity: 1; color: var(--accent); }
+button.empty-note { padding: 2px 0; font-size: 12px; color: var(--accent); }
+button.group-toggle:hover:not(:disabled) { color: var(--accent); }
+button:disabled { cursor: not-allowed; }
+button:is(.task-title,.group-toggle,.icon-button,.stage-select,.sample-button,.composition-value):disabled { background: transparent; }
+.sample-button[aria-current=true]:is(:hover,:disabled) { color: #154a81; background: var(--sample-selected); }
+.task-popover button:disabled { opacity: .66; }
+.task-popover button.danger-text:hover:not(:disabled) { background: #fceeee; }
+.task-popover button:focus-visible { outline-offset: -2px; background: var(--sample-selected); }
+.task-popover button.danger-text:focus-visible { background: #fceeee; outline-color: var(--danger); }
+:is(.app-nav,.view-switch) button:is([aria-current=page],[aria-pressed=true]):hover:not(:disabled) { background: white; }
+:is(.icon-button,.text-button,.group-toggle):focus-visible { outline-offset: 0; }
+.drag-preview {
+  position: fixed; left: -1000px; top: 0; pointer-events: none; max-width: 280px; padding: 6px 16px;
+  background: var(--sample-selected); border: 1px solid var(--accent); color: #174978;
+  border-radius: 7px; box-shadow: var(--shadow-overlay); white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+}
+/* Keep hit rectangles stationary while showing the insertion slot. */
+.sample-row[data-drop=before] .sample-button,
+.sample-row[data-drop=after] + .sample-row .sample-button,.drop-before .task-content { translate: 0 4px; }
+.sample-row[data-drop=after] .sample-button,.sample-row:has(+ [data-drop=before]) .sample-button,
+.task-row:has(+ .drop-before) .task-content,.drop-group:has(.drop-end) .task-row:last-child .task-content { translate: 0 -4px; }
+.stage-drop-before .stage-select,.stage-drop-after + .map-children { translate: 5px 0; }
+.stage-drop-after .stage-select { translate: -5px 0; }
+.stage-drop-above .stage-select,.map-route:has(> .stage-drop-below) + .map-route .stage-select { translate: 0 5px; }
+.stage-drop-below .stage-select,.map-route:has(+ .map-route > .stage-drop-above) > .map-node .stage-select { translate: 0 -5px; }
+.stage-drop-branch .stage-select { background: var(--sample-selected); }
+@media(prefers-reduced-motion: no-preference) {
+  :root { --ease-out: cubic-bezier(.16,1,.3,1); }
+  button,input,select,textarea,.task-row,.record-row,.map-node,.task-content,.map-children {
+    transition: background-color 100ms ease,border-color 100ms ease,color 100ms ease,opacity 100ms ease,scale 80ms ease,translate 200ms var(--ease-out);
+  }
+  button:active:not(:disabled,[draggable=true],.task-title,.record-title-button,.group-toggle) { scale: .97; }
+  .chevron { transition: transform 180ms var(--ease-out); }
+  .task-popover,.month-picker { animation: rise 150ms var(--ease-out); }
+  .task-dialog[open] { animation: enter-dialog 180ms var(--ease-out); }
+  .task-dialog[open]::backdrop,.status-page,.records-page,.samples-page,.calendar-layout,.calendar-day-panel,.detail-content,.stage-readonly,.inline-editor { animation: appear 167ms ease-out; }
+  .sample-list,.task-list,.record-list { animation: reveal-list 180ms var(--ease-out); }
+  .record-body,.task-note { animation: appear 180ms ease-out; }
+  @keyframes reveal-list { from { opacity: 0; clip-path: inset(0 0 22% 0); } to { opacity: 1; clip-path: inset(0); } }
+  .sample-button[aria-current=true] { animation: select-sample 500ms ease-out; }
+  @keyframes appear { from { opacity: 0; } }
+  @keyframes rise { from { opacity: 0; translate: 0 5px; } }
+  @keyframes enter-dialog { from { opacity: 0; scale: .975; } }
+  @keyframes select-sample { from { background-color: #c8def6; } }
+}

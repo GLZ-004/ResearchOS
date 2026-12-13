@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import TaskDialog from '../tasks/TaskDialog';
+import Dialog from '../../components/Dialog';
 
 export interface RecordDraft {
-  kind:'project' | 'sample'; id:string; creating:boolean; name:string; composition:string; projectId?:string;
+  compositionOnly?:boolean; kind:'project' | 'sample'; id:string; creating:boolean; name:string; composition:string; projectId?:string;
 }
 export default function RecordEditor({draft,busy,error,onClose,onSave}: {
   draft:RecordDraft; busy:boolean; error:string|null; onClose:()=>void;
@@ -12,16 +12,17 @@ export default function RecordEditor({draft,busy,error,onClose,onSave}: {
   const [composition,setComposition]=useState(draft.composition);
   const [validation,setValidation]=useState<string|null>(null);
   const noun=draft.kind==='project'?'项目':'样品';
-  return <TaskDialog title={`${draft.creating?'新建':draft.kind==='project'?'重命名':'编辑'}${noun}`} busy={busy} onClose={onClose}>
+  const rename=draft.kind==='project' && !draft.creating;
+  return <Dialog inline={rename || draft.compositionOnly} title={`${draft.creating?'新建':draft.kind==='project'?'重命名':'编辑'}${noun}`} busy={busy} onClose={onClose}>
     <form onSubmit={event=>{
       event.preventDefault(); if(busy) return;
       if(!name.trim()) {setValidation('名称不能为空');return;}
       setValidation(null); void onSave(name.trim(),composition);
     }}>
-      <label>{noun}名称<input autoFocus value={name} disabled={busy} onChange={event=>{setName(event.target.value);setValidation(null);}} /></label>
-      {draft.kind==='sample' && <label>成分<textarea rows={3} value={composition} disabled={busy} onChange={event=>setComposition(event.target.value)}/></label>}
+      {!draft.compositionOnly && <label>{noun}名称<input autoFocus value={name} disabled={busy} onChange={event=>{setName(event.target.value);setValidation(null);}} /></label>}
+      {draft.kind==='sample' && <label>成分<textarea autoFocus={draft.compositionOnly} rows={3} value={composition} disabled={busy} onChange={event=>setComposition(event.target.value)}/></label>}
       {(validation || error) && <p role="alert" className="form-error">{validation || error}</p>}
       <div className="dialog-actions"><button type="button" disabled={busy} onClick={onClose}>取消</button><button className="primary" type="submit" disabled={busy}>{busy?'保存中…':draft.creating?`创建${noun}`:'保存修改'}</button></div>
     </form>
-  </TaskDialog>;
+  </Dialog>;
 }

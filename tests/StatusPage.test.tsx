@@ -48,7 +48,21 @@ describe('阶段 3 任务管理', () => {
     await user.click(screen.getByRole('button',{name:'创建任务'}));await screen.findByText('保留草稿');
     expect(taskAction.mock.calls[0][0].id).toBe(taskAction.mock.calls[1][0].id);
   });
-  it('双击任务打开统一编辑窗口，Esc 取消，名称和备注一并保存', async () => {
+  it('空备注按标题展开，F2 行内修改，移动后可回到原分组和相对位置',async()=>{
+    const user=userEvent.setup();const first={...task,description:''},second={...task,id:'t2',title:'下一项',sort_order:1};
+    render(<Harness initial={[first,second]}/>);
+    await user.click(screen.getByRole('button',{name:first.title}));
+    expect(screen.getByRole('button',{name:'添加备注'})).toBeVisible();
+    await user.keyboard('{F2}');
+    expect(screen.getByLabelText('任务名称').closest('.task-edit-row')).toBeTruthy();
+    await user.keyboard('{Escape}');
+    taskAction.mockResolvedValueOnce([{...first,status:'done'},second]).mockResolvedValueOnce([first,second]);
+    await user.click(screen.getByRole('button',{name:'更多操作：初始任务'}));
+    await user.click(screen.getByRole('menuitem',{name:'移动到已完成'}));
+    await user.click(await screen.findByRole('button',{name:'撤销'}));
+    expect(taskAction).toHaveBeenLastCalledWith({action:'move',id:'t1',status:'todo',before_id:'t2'});
+  });
+  it('双击任务打开行内编辑器，Esc 取消，名称和备注一并保存', async () => {
     const user=userEvent.setup();taskAction.mockResolvedValue([{...task,title:'修改任务'}]);render(<Harness initial={[task]} />);
     await user.click(screen.getByRole('button',{name:'初始任务'}));expect(screen.queryByText('原备注')).not.toBeInTheDocument();
     await user.dblClick(screen.getByRole('button',{name:'初始任务'}));

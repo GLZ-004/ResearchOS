@@ -16,6 +16,18 @@ pub fn migrations() -> Vec<Migration> {
             sql: include_str!("../migrations/002_experiments.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 3,
+            description: "sample_stage_tree",
+            sql: include_str!("../migrations/003_stage_tree.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 4,
+            description: "sample_order",
+            sql: include_str!("../migrations/004_sample_order.sql"),
+            kind: MigrationKind::Up,
+        },
     ]
 }
 
@@ -70,6 +82,8 @@ pub struct Sample {
 pub struct Stage {
     pub id: String,
     pub sample_id: String,
+    pub parent_stage_id: Option<String>,
+    pub branch_name: String,
     pub title: String,
     pub stage_date: Option<String>,
     pub description: String,
@@ -142,6 +156,13 @@ impl Default for TaskStatus {
     }
 }
 
+// An omitted parent preserves the edge on older update payloads; explicit null makes a root.
+fn supplied_parent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "entity", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WriteRecord {
@@ -165,13 +186,17 @@ pub enum WriteRecord {
     },
     Stage {
         sample_id: String,
+        #[serde(default, deserialize_with = "supplied_parent")]
+        parent_stage_id: Option<Option<String>>,
+        #[serde(default)]
+        branch_name: Option<String>,
         title: String,
         #[serde(default)]
         stage_date: Option<String>,
         #[serde(default)]
         description: String,
         #[serde(default)]
-        sort_order: i64,
+        sort_order: Option<i64>,
     },
     StageParameter {
         stage_id: String,
@@ -196,6 +221,26 @@ pub enum WriteRecord {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Mutation {
+    PlaceStage {
+        id: String,
+        sample_id: String,
+        position: crate::stage_placement::Position,
+    },
+    PlaceSample {
+        sample_id: String,
+        from_project_id: String,
+        project_id: String,
+        before_id: Option<String>,
+    },
+    MoveSample {
+        sample_id: String,
+        project_id: String,
+    },
+    CopySample {
+        sample_id: String,
+        project_id: String,
+        id: String,
+    },
     Create {
         #[serde(default)]
         id: Option<String>,
@@ -269,20 +314,30 @@ impl WriteRecord {
             ),
             Self::Stage {
                 sample_id,
+                parent_stage_id,
+                branch_name,
                 title,
                 stage_date,
                 description,
                 sort_order,
-            } => (
-                Entity::Stage,
-                vec![
+            } => {
+                let mut fields = vec![
                     ("sample_id", Text(sample_id)),
                     ("title", name(title)?),
                     ("stage_date", Nullable(stage_date)),
                     ("description", Text(description)),
-                    ("sort_order", Integer(sort_order)),
-                ],
-            ),
+                ];
+                if let Some(order) = sort_order {
+                    fields.push(("sort_order", Integer(order)));
+                }
+                if let Some(parent) = parent_stage_id {
+                    fields.push(("parent_stage_id", Nullable(parent)));
+                }
+                if let Some(branch) = branch_name {
+                    fields.push(("branch_name", Text(branch.trim().into())));
+                }
+                (Entity::Stage, fields)
+            }
             Self::StageParameter {
                 stage_id,
                 name: n,
@@ -369,7 +424,7 @@ async fn read_snapshot(connection: &mut SqliteConnection) -> Result<Snapshot, St
             .fetch_all(&mut *connection)
             .await
             .map_err(|e| e.to_string())?,
-        samples: sqlx::query_as("SELECT * FROM samples ORDER BY created_at,id")
+        samples: sqlx::query_as("SELECT * FROM samples ORDER BY project_id,sort_order,id")
             .fetch_all(&mut *connection)
             .await
             .map_err(|e| e.to_string())?,
@@ -446,6 +501,42 @@ async fn apply_changes(
     let mut ids = Vec::new();
     for change in changes {
         let result = match change {
+            Mutation::PlaceStage {
+                id,
+                sample_id,
+                position,
+            } => crate::stage_placement::place(connection, &sample_id, id, position).await,
+            Mutation::PlaceSample {
+                sample_id,
+                from_project_id,
+                project_id,
+                before_id,
+            } => {
+                place_sample(
+                    connection,
+                    sample_id,
+                    &from_project_id,
+                    &project_id,
+                    before_id,
+                )
+                .await
+            }
+            Mutation::MoveSample {
+                sample_id,
+                project_id,
+            } => {
+                let result = sqlx::query("UPDATE samples SET project_id=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?")
+                    .bind(project_id).bind(&sample_id).execute(&mut *connection).await.map_err(|e| e.to_string())?;
+                if result.rows_affected() == 0 {
+                    return Err("样品不存在".into());
+                }
+                Ok(sample_id)
+            }
+            Mutation::CopySample {
+                sample_id,
+                project_id,
+                id,
+            } => copy_sample(connection, &sample_id, &project_id, &id).await,
             Mutation::Create { id, record } => save(connection, id, record, true).await,
             Mutation::Update { id, record } => save(connection, Some(id), record, false).await,
             Mutation::Delete {
@@ -468,6 +559,112 @@ async fn apply_changes(
         ids.push(result?);
     }
     Ok(ids)
+}
+
+// The caller holds the mutation transaction. A stale target rolls back the transfer.
+// Leave gaps in the source project on transfer, as with deletion.
+async fn place_sample(
+    connection: &mut SqliteConnection,
+    sample: String,
+    source: &str,
+    target: &str,
+    before: Option<String>,
+) -> Result<String, String> {
+    if before.as_ref() == Some(&sample) {
+        return Err("无法把样品放在自身之前".into());
+    }
+    if source != target {
+        let result=sqlx::query("UPDATE samples SET project_id=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND project_id=?")
+            .bind(target).bind(&sample).bind(source).execute(&mut *connection).await.map_err(|e| e.to_string())?;
+        if result.rows_affected() != 1 {
+            return Err("样品所属项目已变化，请重新选择".into());
+        }
+    }
+    let mut rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT id,sort_order FROM samples WHERE project_id=? ORDER BY sort_order,id",
+    )
+    .bind(target)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|e| e.to_string())?;
+    let old = rows
+        .iter()
+        .position(|(id, _)| id == &sample)
+        .ok_or("找不到该项目中的样品")?;
+    let row = rows.remove(old);
+    let index = match before {
+        Some(anchor) => rows
+            .iter()
+            .position(|(id, _)| id == &anchor)
+            .ok_or("目标位置已变化，请重新选择")?,
+        None => rows.len(),
+    };
+    if index == old {
+        return Ok(sample);
+    }
+    rows.insert(index, row);
+    for (position, (id, order)) in rows.into_iter().enumerate() {
+        if order != position as i64 {
+            sqlx::query("UPDATE samples SET sort_order=? WHERE id=?")
+                .bind(position as i64)
+                .bind(id)
+                .execute(&mut *connection)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(sample)
+}
+
+async fn copy_sample(
+    connection: &mut SqliteConnection,
+    source: &str,
+    project: &str,
+    id: &str,
+) -> Result<String, String> {
+    let id = uuid::Uuid::parse_str(id)
+        .map_err(|_| "样品副本 ID 无效")?
+        .to_string();
+    let result = sqlx::query("INSERT INTO samples (id,project_id,name,composition) SELECT ?,?,name,composition FROM samples WHERE id=?")
+        .bind(&id).bind(project).bind(source).execute(&mut *connection).await.map_err(|e| e.to_string())?;
+    if result.rows_affected() == 0 {
+        return Err("源样品不存在".into());
+    }
+
+    // Read parents first so every new edge refers to an already copied stage.
+    let stages: Vec<Stage> = sqlx::query_as(
+        "WITH RECURSIVE tree(id,depth) AS (
+        SELECT id,0 FROM stages WHERE sample_id=? AND parent_stage_id IS NULL
+        UNION ALL SELECT s.id,t.depth+1 FROM stages s JOIN tree t ON s.parent_stage_id=t.id
+    ) SELECT stages.* FROM stages JOIN tree USING(id) ORDER BY tree.depth",
+    )
+    .bind(source)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut copies = std::collections::HashMap::new();
+    for stage in stages {
+        let copy = uuid::Uuid::new_v4().to_string();
+        let parent = stage.parent_stage_id.as_ref().and_then(|p| copies.get(p));
+        sqlx::query("INSERT INTO stages (id,sample_id,parent_stage_id,branch_name,title,stage_date,description,sort_order) VALUES (?,?,?,?,?,?,?,?)")
+            .bind(&copy).bind(&id).bind(parent).bind(stage.branch_name).bind(stage.title)
+            .bind(stage.stage_date).bind(stage.description).bind(stage.sort_order)
+            .execute(&mut *connection).await.map_err(|e| e.to_string())?;
+        let parameters: Vec<StageParameter> =
+            sqlx::query_as("SELECT * FROM stage_parameters WHERE stage_id=?")
+                .bind(&stage.id)
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(|e| e.to_string())?;
+        for parameter in parameters {
+            sqlx::query("INSERT INTO stage_parameters (id,stage_id,name,value,unit,sort_order) VALUES (?,?,?,?,?,?)")
+                .bind(uuid::Uuid::new_v4().to_string()).bind(&copy).bind(parameter.name)
+                .bind(parameter.value).bind(parameter.unit).bind(parameter.sort_order)
+                .execute(&mut *connection).await.map_err(|e| e.to_string())?;
+        }
+        copies.insert(stage.id, copy);
+    }
+    Ok(id)
 }
 
 async fn save(

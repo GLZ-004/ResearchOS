@@ -1,3 +1,4 @@
+import { useScrollMemory } from './ViewMemory';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -7,6 +8,7 @@ const maximum=()=>Math.max(minimum,Math.min(360,Math.floor(window.innerWidth*.45
 const clamp=(value:number,max:number)=>Math.max(minimum,Math.min(max,value));
 
 export default function ResizableSidebar({children}:{children:ReactNode}) {
+  const scroll = useScrollMemory("samples.sidebar.scroll");
   const [limit,setLimit]=useState(maximum);
   const [width,setWidth]=useState(()=>{
     try {const saved=Number(localStorage.getItem(storageKey));return clamp(Number.isFinite(saved)&&saved>0?saved:248,maximum());}
@@ -23,7 +25,7 @@ export default function ResizableSidebar({children}:{children:ReactNode}) {
     try {localStorage.setItem(storageKey,String(next));} catch { /* Width remains usable without storage. */ }
   }
   return <aside className="sample-sidebar" aria-label="项目与样品" style={{width}}>
-    <div className="sidebar-scroll" id="sample-navigation">{children}</div>
+    <div ref={scroll} className="sidebar-scroll" id="sample-navigation">{children}</div>
     <div className="sidebar-resize" role="separator" tabIndex={0} aria-label="调整侧栏宽度" aria-orientation="vertical" aria-controls="sample-navigation" aria-valuemin={minimum} aria-valuemax={limit} aria-valuenow={width} aria-valuetext={`${width} 像素`} title="拖动调整宽度，方向键微调，双击恢复默认"
       onDoubleClick={()=>update(248)}
       onKeyDown={event=>{

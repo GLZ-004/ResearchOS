@@ -68,7 +68,9 @@ export function groupByMonth(records: Experiment[]): MonthGroup[] {
   const groups = new Map<string, Experiment[]>();
   sortRecords(records).forEach(record => {
     const key = monthKey(record.record_date);
-    groups.set(key, [...(groups.get(key) || []), record]);
+    const group=groups.get(key);
+    if(group) group.push(record);
+    else groups.set(key,[record]);
   });
   return [...groups].map(([key, list]) => ({ key, label: monthLabel(key), records: list }));
 }
